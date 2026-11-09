@@ -390,8 +390,8 @@ async def test_different_vector_dtypes(
         matches = await router.aroute_many("hello", max_k=5)
         assert [m.name for m in matches] == ["greeting"]
     finally:
-        await router.adisconnect()
         router.delete()
+        await router.adisconnect()
 
 
 def test_bad_dtype_connecting_to_exiting_router(
