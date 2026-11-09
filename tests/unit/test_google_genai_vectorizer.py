@@ -104,14 +104,6 @@ class FakeAPIError(Exception):
         self.code = code
 
 
-class FakeClientError(FakeAPIError):
-    pass
-
-
-class FakeServerError(FakeAPIError):
-    pass
-
-
 class FakeClient:
     instances: list = []
     # Set on the class to force a failure during __init__'s dimension probe.
@@ -390,7 +382,7 @@ def test_missing_dependency_raises_import_error(monkeypatch):
 
 @pytest.mark.parametrize(
     "error",
-    [FakeServerError(503), FakeClientError(429)],
+    [FakeAPIError(503), FakeAPIError(429)],
     ids=["server-error", "rate-limited"],
 )
 def test_transient_error_is_retried(fake_genai, monkeypatch, error):
@@ -427,8 +419,9 @@ def test_bad_key_fails_once_without_leaking_it(fake_genai, monkeypatch):
     # The dimension probe fails with a permanent error that echoes the api key:
     # it must not be retried, and the key must not reach the raised message.
     secret = "super-secret-key-12345"
+    monkeypatch.setattr(GoogleGenAIVectorizer._embed.retry, "sleep", lambda _: None)
     monkeypatch.setattr(
-        FakeClient, "raise_exc_on_init", FakeClientError(401, f"key={secret}")
+        FakeClient, "raise_exc_on_init", FakeAPIError(401, f"key={secret}")
     )
     with pytest.raises(ValueError) as exc_info:
         GoogleGenAIVectorizer(api_config={"api_key": secret})

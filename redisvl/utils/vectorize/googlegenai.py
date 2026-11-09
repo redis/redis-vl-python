@@ -1,3 +1,5 @@
+import asyncio
+import functools
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -20,19 +22,39 @@ if TYPE_CHECKING:
 _TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 
+@functools.cache
+def _transient_transport_errors() -> tuple[type[BaseException], ...]:
+    """Timeouts and dropped connections from each transport google-genai uses."""
+    # httpx and google-auth are dependencies of google-genai, which the
+    # constructor has already imported; aiohttp is an optional extra.
+    import httpx
+    from google.auth.exceptions import TransportError
+
+    errors: list[type[BaseException]] = [
+        httpx.TimeoutException,
+        httpx.NetworkError,
+        httpx.RemoteProtocolError,  # server closed the connection mid-request
+        TransportError,  # network failure while refreshing Vertex credentials
+        asyncio.TimeoutError,  # a distinct class from TimeoutError before 3.11
+        TimeoutError,
+        ConnectionError,
+    ]
+    try:
+        import aiohttp
+
+        errors.append(aiohttp.ClientConnectionError)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
 def _is_transient(error: BaseException) -> bool:
     """Return whether a failed embed call is worth retrying."""
-    # Both are dependencies of google-genai, which the constructor has already
-    # imported, so importing here costs only a module lookup.
-    import httpx
     from google.genai.errors import APIError
 
     if isinstance(error, APIError):
         return error.code in _TRANSIENT_STATUS_CODES
-    return isinstance(
-        error,
-        (httpx.TimeoutException, httpx.NetworkError, TimeoutError, ConnectionError),
-    )
+    return isinstance(error, _transient_transport_errors())
 
 
 _retry_transient = retry(
