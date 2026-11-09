@@ -37,12 +37,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      # The canary saves the PYTHON_VERSION uv cache and, when its tests pass, the
-      # HuggingFace model cache. It finishes before the matrix starts, so the
-      # matrix legs restore both and the notebooks restore the uv cache, and
-      # none of them save these themselves. (The notebooks keep a model cache
-      # of their own.) When it is skipped (fork and Dependabot PRs) they
-      # restore from the base branch instead.
+      # The canary saves the PYTHON_VERSION uv cache and, when its model warm-up
+      # passes, the HuggingFace model cache. It finishes before the matrix
+      # starts, so the matrix legs restore both and the notebooks restore the
+      # uv cache, and none of them save these themselves. (The notebooks keep a
+      # model cache of their own.) When it is skipped (fork and Dependabot PRs)
+      # they restore from the base branch instead.
       - name: Run service tests
         uses: ./.github/actions/run-service-tests
         with:
@@ -202,7 +202,16 @@ jobs:
           path: ~/.cache/uv
           key: ${{ steps.uv-cache.outputs.cache-primary-key }}
 
+      # Load every model once online, so the tests can run offline: each load
+      # otherwise makes Hub metadata requests even when the model is cached.
+      - name: Warm HuggingFace model cache
+        run: |
+          uv run python -m tests.warm_hf_cache
+
       - name: Run tests
+        env:
+          XDIST_WORKERS: 4
+          HF_HUB_OFFLINE: 1
         run: |
           # One data file per leg; the coverage job combines them. Artifact
           # names cannot contain ':', so `redis:8.4` becomes `redis-8.4`.
