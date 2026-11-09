@@ -3,8 +3,9 @@ services:
   # REDIS_CLUSTER_PORT_PREFIX, which `redis_cluster_container` in
   # tests/conftest.py sets per worker. Node N uses port <prefix>N and bus port
   # 1<prefix>N, so the default of 700 gives 7001-7006 and 17001-17006. A node
-  # listens, announces and is published on the same port, because peers,
-  # `redis-cli --cluster create` and clients all reach it at the announced one.
+  # listens, announces and is published on the same port: peers and clients
+  # reach it at the announced port, `redis-cli --cluster create` reconnects to
+  # it there, and the setup script and healthcheck below use the same number.
   redis-node-1:
     image: "redis:8.4"
     command:
