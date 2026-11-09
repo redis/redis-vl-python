@@ -374,7 +374,7 @@ def _async_retry(retry: Retry) -> AsyncRetry:
     there returns the coroutine unawaited, so the policy silently never runs.
     Backoff classes are shared between the sync and async APIs, so the backoff
     is carried over as is. ``_backoff`` and ``_supported_errors`` have no
-    public getter in redis-py 6.3 through 8.1.
+    public getter in redis-py 7.1 through 8.1.
     """
     # The sync default error set includes socket.timeout, which is not a
     # RedisError; the async except clause takes any exception type, and
@@ -578,7 +578,7 @@ def convert_index_info_to_schema(index_info: dict[str, Any]) -> dict[str, Any]:
             try:
                 normalized["dims"] = int(raw_dims)
             except (ValueError, TypeError):
-                # Unparseable dims: fall through to the required-dims check
+                # Unparsable dims: fall through to the required-dims check
                 # below, which skips the field with a warning.
                 pass
         else:

@@ -113,8 +113,9 @@ def _parse_batch_search_result(
     if resp3_parser is not None:
         return resp3_parser(parsed_result, query=query, duration=duration)
 
-    # redis-py 6.x returns the raw RESP3 map from _parse_results. Convert it to
-    # the RESP2 shape expected by its private _parse_search callback.
+    # redis-py before 8.0 has no _parse_search_resp3 and returns the raw RESP3
+    # map from _parse_results. Convert it to the RESP2 shape expected by its
+    # private _parse_search callback.
     def value(mapping: dict[Any, Any], key: str, default: Any = None) -> Any:
         return mapping.get(key, mapping.get(key.encode(), default))
 
@@ -129,9 +130,6 @@ def _parse_batch_search_result(
             fields = value(document, "extra_attributes", {})
             response.append([item for pair in fields.items() for item in pair])
     return search._parse_search(response, query=query, duration=duration)
-
-
-_HYBRID_SEARCH_ERROR_MESSAGE = "Hybrid search is not available in this version of redis-py. Please upgrade to redis-py >= 7.1.0."
 
 
 REQUIRED_MODULES_FOR_INTROSPECTION = [
@@ -813,17 +811,6 @@ class BaseSearchIndex:
 
     def _validate_hybrid_query(self, query: Any) -> None:
         """Validate that a hybrid query can be executed."""
-        try:
-            from redis.commands.search.hybrid_result import (  # noqa: F401
-                HybridResult as _HybridResult,
-            )
-
-            from redisvl.query.hybrid import HybridQuery
-
-            del _HybridResult  # Only imported to check availability
-        except (ImportError, ModuleNotFoundError):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
-
         if not isinstance(query, HybridQuery):
             raise TypeError(f"query must be of type HybridQuery, got {type(query)}")
 
@@ -2147,7 +2134,7 @@ class SearchIndex(BaseSearchIndex):
             List[Dict[str, Any]]: The search results ordered by combined score unless otherwise specified.
 
         Notes:
-            Hybrid search is only available in Redis 8.4.0+, and requires redis-py >= 7.1.0.
+            Hybrid search is only available in Redis 8.4.0+.
 
         See Also:
             - `FT.HYBRID command documentation <https://redis.io/docs/latest/commands/ft.hybrid>`_
@@ -2169,9 +2156,6 @@ class SearchIndex(BaseSearchIndex):
         """
         index = self._redis_client.ft(self.schema.index.name)
         self._validate_hybrid_query(query)
-
-        if not hasattr(index, "hybrid_search"):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
 
         results = index.hybrid_search(
             query=query.query,
@@ -3460,7 +3444,7 @@ class AsyncSearchIndex(BaseSearchIndex):
             List[Dict[str, Any]]: The search results ordered by combined score unless otherwise specified.
 
         Notes:
-            Hybrid search is only available in Redis 8.4.0+, and requires redis-py >= 7.1.0.
+            Hybrid search is only available in Redis 8.4.0+.
 
         .. code-block:: python
 
@@ -3479,9 +3463,6 @@ class AsyncSearchIndex(BaseSearchIndex):
         client = await self._get_client()
         index = client.ft(self.schema.index.name)
         self._validate_hybrid_query(query)
-
-        if not hasattr(index, "hybrid_search"):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
 
         results = await index.hybrid_search(
             query=query.query,

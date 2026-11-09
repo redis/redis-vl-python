@@ -7,8 +7,6 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Awaitable
 
-from redis import __version__ as redis_py_version
-
 from redisvl.exceptions import RedisSearchError, _is_missing_index_error
 from redisvl.index import AsyncSearchIndex
 from redisvl.mcp.auth import build_auth_provider, resolve_auth_config
@@ -394,15 +392,9 @@ class RedisVLMCPServer(FastMCP):
     @staticmethod
     async def _probe_native_hybrid_search(index: AsyncSearchIndex) -> bool:
         """Probe whether a connected index supports Redis native hybrid search."""
-        if not is_version_gte(redis_py_version, "7.1.0"):
-            return False
-
         client = await index._get_client()
         info = await client.info("server")
-        if not is_version_gte(info.get("redis_version", "0.0.0"), "8.4.0"):
-            return False
-
-        return hasattr(client.ft(index.schema.index.name), "hybrid_search")
+        return is_version_gte(info.get("redis_version", "0.0.0"), "8.4.0")
 
     def _validate_custom_tools_against_schema(self) -> None:
         """Fail startup on profiles that do not fit their bound index schema.

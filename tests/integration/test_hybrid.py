@@ -1,7 +1,6 @@
 import pytest
 from packaging.version import Version
 from redis import ResponseError
-from redis import __version__ as redis_version
 
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.query.filter import Geo, GeoRadius, Num, Tag, Text
@@ -13,9 +12,6 @@ from tests.conftest import (
     skip_if_redis_version_below,
     skip_if_redis_version_below_async,
 )
-
-REDIS_HYBRID_AVAILABLE = Version(redis_version) >= Version("7.1.0")
-SKIP_REASON = "Requires Redis >= 8.4.0 and redis-py>=7.1.0"
 
 
 @pytest.fixture
@@ -113,7 +109,6 @@ async def async_index(index_schema, multi_vector_data, async_client):
     await index.delete(drop=True)
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 def test_hybrid_query(index):
     skip_if_redis_version_below(index.client, "8.4.0")
 
@@ -172,7 +167,6 @@ def test_hybrid_query(index):
     )
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 def test_hybrid_query_with_filter(index):
     skip_if_redis_version_below(index.client, "8.4.0")
 
@@ -199,7 +193,6 @@ def test_hybrid_query_with_filter(index):
         assert int(result["age"]) > 30
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 def test_hybrid_query_with_geo_filter(index):
     skip_if_redis_version_below(index.client, "8.4.0")
 
@@ -225,7 +218,6 @@ def test_hybrid_query_with_geo_filter(index):
         assert result["location"] is not None
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 @pytest.mark.parametrize("alpha", [0.0, 0.1, 0.5, 0.9])
 def test_hybrid_query_alpha(index, alpha):
     skip_if_redis_version_below(index.client, "8.4.0")
@@ -256,7 +248,6 @@ def test_hybrid_query_alpha(index, alpha):
         assert float(result["hybrid_score"]) == pytest.approx(score, abs=1e-4)
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 def test_hybrid_query_zero_rrf_constant_is_applied(index):
     skip_if_redis_version_below(index.client, "8.4.0")
 
@@ -276,7 +267,6 @@ def test_hybrid_query_zero_rrf_constant_is_applied(index):
     assert max(float(result["hybrid_score"]) for result in results) >= 1.0
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 def test_hybrid_query_stopwords(index):
     skip_if_redis_version_below(index.client, "8.4.0")
 
@@ -314,7 +304,6 @@ def test_hybrid_query_stopwords(index):
         )  # allow for small floating point error
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 def test_hybrid_query_with_text_filter(index):
     skip_if_redis_version_below(index.client, "8.4.0")
 
@@ -362,7 +351,6 @@ def test_hybrid_query_with_text_filter(index):
         assert "research" not in result[text_field].lower()
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 @pytest.mark.parametrize("scorer", ["BM25STD", "TFIDF", "TFIDF.DOCNORM"])
 def test_hybrid_query_word_weights(index, scorer):
     skip_if_redis_version_below(index.client, "8.4.0")
@@ -430,7 +418,6 @@ def test_hybrid_query_word_weights(index, scorer):
     assert weighted_results != unweighted_results
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 @pytest.mark.asyncio
 async def test_hybrid_query_async(async_index):
     await skip_if_redis_version_below_async(async_index.client, "8.4.0")
@@ -490,7 +477,6 @@ async def test_hybrid_query_async(async_index):
     )
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 def test_hybrid_search_not_available_in_server(index):
     if Version(get_redis_version(index.client)) >= Version("8.4.0"):
         pytest.skip("Hybrid search is available in this version of Redis")
@@ -509,16 +495,3 @@ def test_hybrid_search_not_available_in_server(index):
 
     with pytest.raises(ResponseError, match=r"unknown command .FT\.HYBRID"):
         index.query(hybrid_query)
-
-
-@pytest.mark.skipif(
-    REDIS_HYBRID_AVAILABLE, reason="Requires hybrid search to NOT be available"
-)
-def test_hybrid_query_not_available(index):
-    with pytest.raises(ImportError):
-        HybridQuery(
-            text="a medical professional with expertise in lung cancer",
-            text_field_name="description",
-            vector=[0.1, 0.1, 0.5],
-            vector_field_name="user_embedding",
-        )
