@@ -332,6 +332,21 @@ The function is checked when it is decorated: it must be async, take a `ToolCont
 
 A module listed in `code_tool_modules` that cannot be imported, or that defines no `@code_tool` function, fails startup, so a misspelled module name does not quietly produce a server with fewer tools. The rest is checked at startup, against the loaded config: an `index` that is missing with several indexes configured or that names no binding; a name another custom tool already uses; a tool declared with `writes=True` on a read-only binding or server; and a code tool on a Redis index that a profile scopes with `lock.inject`. A code tool can run any query its handle allows, so nothing would show that it applies the tenant scope. Bind it to another index, or serve it from a separate server.
 
+## RedisVL MCP and the Redis MCP Server
+
+Redis also publishes a general-purpose MCP server, [`redis-mcp-server`](https://github.com/redis/mcp-redis). The two servers answer different questions, and they can run side by side.
+
+The Redis MCP server gives an assistant broad access to a Redis database. Its tools cover the core data structures, such as strings, hashes, lists, sets, sorted sets, streams and JSON, along with tools to manage indexes and run vector search. Its scope is whatever the connection's Redis user can reach.
+
+RedisVL MCP exposes only the indexes named in its config, through a fixed tool contract:
+
+- discovery with `list-indexes`
+- search with `search-records`, whose mode (vector, full-text or hybrid) and tuning are fixed by the deployment config rather than chosen by the caller
+- optional, validated writes with `upsert-records`, with server-side embedding when a vectorizer is configured
+- read-only modes, JWT authentication on the HTTP transports, tenant scoping from token claims, and custom tools built on the same rails
+
+Use the Redis MCP server when an assistant should explore or operate on Redis data in general, for example during development. Use RedisVL MCP when assistants should search, and perhaps write to, a curated index through a bounded surface that you control.
+
 ## Why Use MCP Instead of Direct RedisVL Calls
 
 Use RedisVL MCP when you want a standard tool boundary for agent frameworks or assistants that already speak MCP.

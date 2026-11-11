@@ -97,6 +97,7 @@ uvx --from redisvl[mcp] rvl mcp --config /path/to/mcp.yaml --read-only
 | `--host` | `127.0.0.1` | Bind address (only used with `sse` and `streamable-http`) |
 | `--port` | `8000` | Bind port (only used with `sse` and `streamable-http`) |
 | `--read-only` | off | Disable writes across every index (global read-only) |
+| `--allow-unauthenticated` | off | Allow an HTTP transport to bind a non-loopback host without JWT authentication |
 
 ### Environment Variables
 
@@ -113,6 +114,27 @@ You can also control boot settings through environment variables:
 | `REDISVL_MCP_ALLOW_ANY_ORIGIN` | Accept any `Origin` (for trusted-proxy setups) when set to `true` |
 | `REDISVL_MCP_TRANSPORT_SECURITY_ENABLED` | Set to `false` to disable Host/Origin validation (e.g. behind a validating proxy) |
 
+## Connect a Local MCP Client
+
+Over stdio, the MCP client starts the server itself. Most clients take a JSON entry that names the command, its arguments, and the environment variables the config refers to:
+
+```json
+{
+  "mcpServers": {
+    "redisvl": {
+      "command": "uvx",
+      "args": ["--from", "redisvl[mcp]", "rvl", "mcp", "--config", "/path/to/mcp.yaml"],
+      "env": {
+        "REDIS_URL": "redis://localhost:6379",
+        "OPENAI_API_KEY": "<your-key>"
+      }
+    }
+  }
+}
+```
+
+Use an absolute path for `--config`, because the client may start the server from a different working directory. Add `--read-only` to the arguments when the assistant should only search. Include only the variables your config uses: the `OPENAI_API_KEY` entry matches the [example config](#example-config) below.
+
 ## Connect a Remote MCP Client
 
 When using Streamable HTTP or SSE transport, point your MCP client at the server URL:
@@ -120,7 +142,7 @@ When using Streamable HTTP or SSE transport, point your MCP client at the server
 - **Streamable HTTP**: `http://<host>:<port>/mcp`
 - **SSE**: `http://<host>:<port>/sse`
 
-> **Note:** `<host>` here is the bind address the server was started with. The default `127.0.0.1` only accepts connections from the same machine. To allow connections from other machines, start the server with `--host 0.0.0.0` and use the machine's actual IP or hostname in the client URL. Because a `0.0.0.0` bind has no single canonical `Host`, add the client-visible hostname(s) to `REDISVL_MCP_ALLOWED_HOSTS` (or `server.transport_security.allowed_hosts`), or Host validation will reject those requests. See [Transport Security](#transport-security-host-origin-validation).
+> **Note:** `<host>` here is the bind address the server was started with. The default `127.0.0.1` only accepts connections from the same machine. To allow connections from other machines, start the server with `--host 0.0.0.0` and use the machine's actual IP or hostname in the client URL. Because a `0.0.0.0` bind has no single canonical `Host`, add the client-visible hostname(s) to `REDISVL_MCP_ALLOWED_HOSTS` (or `server.transport_security.allowed_hosts`), or Host validation will reject those requests. See [Transport Security](#transport-security-host--origin-validation).
 
 For example, to configure a remote MCP client to connect to a Streamable HTTP server running on `192.168.1.10:8000`:
 
