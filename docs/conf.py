@@ -50,6 +50,7 @@ extensions = [
     "myst_nb",
     "sphinx_favicon",
     "sphinxcontrib.mermaid",
+    "sphinx_llm.txt",
 ]
 
 
@@ -148,3 +149,33 @@ favicons = [
     "Redis_Favicon_16x16_Red.png",
     "Redis_Favicon_144x144_Red.png",
 ]
+
+
+
+# -- llms.txt options ---------------------------------------------------------
+
+# sphinx-llm (https://github.com/NVIDIA/sphinx-llm) writes /llms.txt (an index of
+# every page with a one-line description), /llms-full.txt (all pages in one
+# file), and a Markdown copy of each page next to its HTML (page.html.md). Page
+# descriptions come from each page's ``html_meta`` description, falling back to
+# its first paragraph, so new pages are picked up without editing a list here.
+llms_txt_description = (
+    "RedisVL (Redis Vector Library) is the Python client for building AI "
+    "applications on Redis: vector, full-text and hybrid search indexes, semantic "
+    "caching, embeddings caching, LLM message history, semantic routing, an `rvl` "
+    "CLI, and an MCP server (`redisvl[mcp]`) that exposes existing Redis indexes "
+    "to MCP clients. It targets Redis 8 and later."
+)
+llms_txt_full_build = True
+
+# Read the Docs sets the canonical URL of the version being built, such as
+# https://docs.redisvl.com/en/latest/. Using it makes the links in llms.txt
+# absolute, so they resolve however a client reached the file, including through
+# a redirect from the domain root. Local builds keep relative links.
+markdown_http_base = os.environ.get("READTHEDOCS_CANONICAL_URL", "").rstrip("/")
+
+# The Markdown build has no writer for page <meta> tags, sphinx-design card
+# titles or Mermaid diagrams, so it drops them from the Markdown copy. The HTML
+# page keeps them, and the warnings would repeat on every build, so silence them.
+# Diagrams added later appear only in HTML unless their prose describes them.
+llms_txt_suppress_unknown_node_warnings = ["meta", "PassthroughTextElement", "mermaid"]

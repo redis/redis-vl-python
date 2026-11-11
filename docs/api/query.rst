@@ -1,3 +1,5 @@
+.. meta::
+   :description: API reference for RedisVL query classes: VectorQuery, VectorRangeQuery, HybridQuery, TextQuery, FilterQuery, CountQuery, MultiVectorQuery and SQLQuery.
 
 *****
 Query

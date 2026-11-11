@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for RedisVL LLM message history: MessageHistory and SemanticMessageHistory.
+
 *******************
 LLM Message History
 *******************
