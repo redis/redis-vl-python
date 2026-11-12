@@ -67,7 +67,7 @@ VectorSetQuery
 .. currentmodule:: redisvl.query
 
 .. autoclass:: VectorSetQuery
-   :members: options, filter
+   :members: filter
 
 Filters
 =======

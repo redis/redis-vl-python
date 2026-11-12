@@ -200,7 +200,7 @@ def test_query_options():
         exact=True,
         no_thread=True,
     )
-    assert q.options() == [
+    assert q._vsim_options() == [
         "WITHSCORES",
         "WITHATTRIBS",
         "COUNT",
@@ -216,7 +216,7 @@ def test_query_options():
         "TRUTH",
         "NOTHREAD",
     ]
-    assert VectorSetQuery(element="a", return_attributes=False).options() == [
+    assert VectorSetQuery(element="a", return_attributes=False)._vsim_options() == [
         "WITHSCORES",
         "COUNT",
         10,

@@ -279,7 +279,7 @@ class BaseVectorSet:
             args += ["ELE", query.element]
         else:
             args += ["FP32", self._vector_blob(vector)]
-        return args + query.options()
+        return args + query._vsim_options()
 
     # -- reply parsing ----------------------------------------------------
 

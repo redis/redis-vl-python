@@ -47,14 +47,15 @@ class FilterClause:
     Attributes:
         kind: The ``FilterField`` subclass that built it, e.g. ``"Tag"``.
         field: The field name.
-        operator: The operator applied. ``between`` ranges use ``BETWEEN``
-            and ``NOT_BETWEEN``, whose value is ``(start, end, inclusive)``.
+        operator: The operator applied. A ``between`` range is ``BETWEEN``,
+            and its negation (``Timestamp != date``) is ``NE``, both with the
+            value ``(start, end, inclusive)``.
         value: The value, with lists frozen to tuples.
     """
 
     kind: str
     field: str
-    operator: "FilterOperator | str"
+    operator: "FilterOperator"
     value: Any
 
 
@@ -722,7 +723,7 @@ class Num(FilterField):
             _clause=FilterClause(
                 type(self).__name__,
                 self._field,
-                "BETWEEN",
+                FilterOperator.BETWEEN,
                 (checked_start, checked_end, inclusive_value.value),
             ),
         )
@@ -1205,7 +1206,7 @@ class Timestamp(Num):
                 _clause=FilterClause(
                     type(self).__name__,
                     self._field,
-                    "NOT_BETWEEN",
+                    FilterOperator.NE,
                     (start_ts, end_ts, Inclusive.BOTH.value),
                 ),
             )
@@ -1315,7 +1316,7 @@ class Timestamp(Num):
             _clause=FilterClause(
                 type(self).__name__,
                 self._field,
-                "BETWEEN",
+                FilterOperator.BETWEEN,
                 (start_ts, end_ts, inclusive.value),
             ),
         )

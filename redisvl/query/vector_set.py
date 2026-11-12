@@ -88,11 +88,7 @@ def _number(value: Any) -> str:
 
 
 def _unsupported(clause: FilterClause | None, rendered: str) -> ValueError:
-    construct = (
-        f"{clause.kind} {getattr(clause.operator, 'name', clause.operator)}"
-        if clause is not None
-        else rendered
-    )
+    construct = f"{clause.kind} {clause.operator.name}" if clause else rendered
     return ValueError(
         f"The filter {rendered!r} ({construct}) has no vector set equivalent. "
         "Vector set filters support Tag and Text equality, Num and Timestamp "
@@ -128,20 +124,17 @@ def _leaf(expr: FilterExpression) -> str | None:
 
     if clause.kind in ("Num", "Timestamp"):
         field = _field(clause.field)
-        if clause.operator in ("BETWEEN", "NOT_BETWEEN"):
+        if isinstance(clause.value, tuple):
+            # A range: BETWEEN, or NE for its negation (Timestamp != date).
             start, end, inclusive = clause.value
             low, high = _BETWEEN_OPERATORS[inclusive]
             expr_str = (
                 f"{field} {low} {_number(start)} and {field} {high} {_number(end)}"
             )
-            if clause.operator == "NOT_BETWEEN":
+            if clause.operator == FilterOperator.NE:
                 return f"not ({expr_str})"
             return f"({expr_str})"
-        op = (
-            _NUM_OPERATORS.get(clause.operator)
-            if isinstance(clause.operator, FilterOperator)
-            else None
-        )
+        op = _NUM_OPERATORS.get(clause.operator)
         if op is None:
             raise _unsupported(clause, rendered)
         return f"({field} {op} {_number(clause.value)})"
@@ -304,7 +297,7 @@ class VectorSetQuery:
         """The translated vector set filter expression, or None."""
         return self._filter
 
-    def options(self) -> list[Any]:
+    def _vsim_options(self) -> list[Any]:
         """The ``VSIM`` arguments that follow the query vector or element."""
         args: list[Any] = ["WITHSCORES"]
         if self.return_attributes:
