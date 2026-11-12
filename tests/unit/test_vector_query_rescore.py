@@ -331,3 +331,28 @@ def test_rescore_vector_overrides_quantised_query_vector():
 def test_rescore_vector_requires_oversample():
     with pytest.raises(ValueError, match="require oversample"):
         VectorQuery([0.1], "embedding", rescore_vector=[0.1])
+
+
+def test_multi_value_guard_resolves_any_indexed_field_path():
+    schema = IndexSchema.from_dict(
+        {
+            "index": {"name": "idx", "prefix": "doc", "storage_type": "json"},
+            "fields": [
+                {
+                    "name": "emb",
+                    "type": "vector",
+                    "path": "$.chunks[*].i8",
+                    "attrs": {"dims": 2, "algorithm": "flat", "datatype": "int8"},
+                },
+                {
+                    "name": "fp32",
+                    "type": "vector",
+                    "path": "$.chunks[*].fp",
+                    "attrs": {"dims": 2, "algorithm": "flat"},
+                },
+            ],
+        }
+    )
+    q = VectorQuery([0, 0], "emb", dtype="int8", oversample=2, rescore_field="fp32")
+    with pytest.raises(ValueError, match="dialect=3"):
+        rescore_documents([], q, schema)

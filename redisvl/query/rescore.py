@@ -168,9 +168,9 @@ def rescore_documents(
             "no_content()."
         )
     if is_json:
-        path = rescore_field
-        if rescore_field == query._vector_field_name:
-            path = getattr(field, "path", None) or rescore_field
+        # An indexed field is returned by name, so check the path behind it.
+        named = schema.fields.get(rescore_field)
+        path = getattr(named, "path", None) or rescore_field
         if _is_multi_value_path(path) and query._dialect < 3:
             raise ValueError(
                 f"Rescoring from the multi-value JSON path {path!r} needs "
