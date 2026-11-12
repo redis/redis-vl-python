@@ -76,7 +76,10 @@ VectorQuery
    with ``rescore_field`` (and ``rescore_dtype`` if it is not float32), and pass
    the full-precision query as ``rescore_vector`` when the search vector is a
    quantised encoding. A rescoring query cannot be paginated or sorted by
-   another field.
+   another field, and rescoring hash-stored vectors needs a client without
+   ``decode_responses=True``. A multi-value JSON vector path such as
+   ``$.vectors[*]`` needs ``dialect=3``, because below it ``RETURN`` gives back
+   only the first vector of each document.
 
    .. code-block:: python
 

@@ -6,6 +6,7 @@ from redis.commands.search.query import Query as RedisQuery
 
 from redisvl.query.filter import FilterExpression, intersect_with_filter, render_filter
 from redisvl.redis.utils import array_to_buffer
+from redisvl.schema.fields import VectorDataType
 from redisvl.utils.full_text_query_helper import FullTextQueryHelper
 from redisvl.utils.log import get_logger
 from redisvl.utils.utils import denorm_cosine_distance
@@ -567,7 +568,7 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
         self._rescore_field: str | None = None
         self._rescore_dtype: str | None = None
         self._rescore_vector: list[float] | None = None
-        self._rescore_field_requested = False
+        self._rescore_field_implicit = False
         self.set_filter(filter_expression)
 
         # Initialize the base query
@@ -691,35 +692,45 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
                 re-score with. Defaults to the query's own vector.
 
         Raises:
-            TypeError: If oversample is not a number.
-            ValueError: If oversample is less than 1.
+            TypeError: If oversample is not a number, or rescore_field or
+                rescore_dtype is not a string.
+            ValueError: If oversample is less than 1, rescore_field is empty,
+                rescore_dtype is not a RedisVL vector datatype, or the query
+                sorts by anything other than ascending vector distance.
+
+        Note:
+            Rescoring hash-stored vectors needs their raw bytes, so the Redis
+            client must not use ``decode_responses=True``.
         """
         if isinstance(oversample, bool) or not isinstance(oversample, (int, float)):
             raise TypeError("oversample must be a number")
         if not math.isfinite(oversample) or oversample < 1:
             raise ValueError("oversample must be a finite number >= 1")
-        if rescore_field is not None and (
-            not isinstance(rescore_field, str) or not rescore_field
-        ):
-            raise ValueError("rescore_field must be a non-empty string")
+        if rescore_field is not None:
+            if not isinstance(rescore_field, str):
+                raise TypeError("rescore_field must be a string")
+            if not rescore_field:
+                raise ValueError("rescore_field must not be empty")
         if rescore_dtype is not None:
             if not isinstance(rescore_dtype, str):
                 raise TypeError("rescore_dtype must be a string")
-            rescore_dtype = rescore_dtype.lower()
+            try:
+                rescore_dtype = VectorDataType(rescore_dtype.upper()).value.lower()
+            except ValueError:
+                raise ValueError(
+                    f"rescore_dtype must be one of "
+                    f"{[t.value.lower() for t in VectorDataType]}"
+                )
+        self._check_rescore_sort(self._sortby)
 
         field = rescore_field or self._vector_field_name
         if field != self._rescore_field:
-            # Return the rescore vectors undecoded. A field the caller asked
-            # for explicitly stays in the results; one added only for rescoring
-            # is stripped from them afterwards.
-            self._rescore_field_requested = field in self._return_fields
-            if field in self._return_fields:
-                self._return_fields_decode_as[field] = None
-            else:
-                RedisQuery.return_field(self, field, decode_field=False)
+            self._release_rescore_field()
+            self._rescore_field = field
+            self._rescore_field_implicit = field not in self._return_fields
+        self._register_rescore_field()
 
         self._oversample = float(oversample)
-        self._rescore_field = field
         self._rescore_dtype = rescore_dtype
         self._rescore_vector = (
             None if rescore_vector is None else [float(v) for v in rescore_vector]
@@ -729,6 +740,75 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
         # Invalidate the query string
         self._built_query_string = None
         return self
+
+    def _register_rescore_field(self) -> None:
+        """Make sure the rescore field is returned, and returned undecoded."""
+        field = self._rescore_field
+        if field is None:
+            return
+        if field in self._return_fields:
+            self._return_fields_decode_as[field] = None
+        else:
+            RedisQuery.return_field(self, field, decode_field=False)
+            self._rescore_field_implicit = True
+
+    def _release_rescore_field(self) -> None:
+        """Stop returning a rescore field that only rescoring asked for."""
+        field = self._rescore_field
+        if field is not None and self._rescore_field_implicit:
+            if field in self._return_fields:
+                self._return_fields.remove(field)
+            self._return_fields_decode_as.pop(field, None)
+        self._rescore_field_implicit = False
+
+    def _check_rescore_sort(self, sortby: Any) -> None:
+        if sortby is not None and list(sortby.args) != [self.DISTANCE_ID, "ASC"]:
+            raise ValueError(
+                "A rescoring VectorQuery is ordered by its rescored distance, so "
+                "it cannot also sort by another field or descending."
+            )
+
+    def return_fields(self, *fields, skip_decode: str | list[str] | None = None):
+        """Set the fields to return with search results.
+
+        See :meth:`BaseQuery.return_fields`. On a rescoring query the rescore
+        field stays returned and undecoded, and naming it here keeps it in
+        the results.
+        """
+        rescoring = getattr(self, "_oversample", None) is not None
+        named = rescoring and self._rescore_field in fields
+        if named and skip_decode is None and self._rescore_field in self._return_fields:
+            # Already returned (undecoded) for rescoring; adding it again would
+            # duplicate it in RETURN.
+            fields = tuple(f for f in fields if f != self._rescore_field)
+        super().return_fields(*fields, skip_decode=skip_decode)
+        if rescoring:
+            if named:
+                self._rescore_field_implicit = False
+            self._register_rescore_field()
+        return self
+
+    def sort_by(self, sort_spec: SortSpec | None = None, asc: bool = True) -> Self:
+        """Set the sort order. See :meth:`BaseQuery.sort_by`.
+
+        Raises:
+            ValueError: On a rescoring query, for any order other than
+                ascending vector distance.
+        """
+        previous = getattr(self, "_sortby", None)
+        super().sort_by(sort_spec, asc=asc)
+        if getattr(self, "_oversample", None) is not None:
+            try:
+                self._check_rescore_sort(self._sortby)
+            except ValueError:
+                self._sortby = previous
+                raise
+        return self
+
+    @property
+    def rescore_vector(self) -> list[float] | None:
+        """The explicit query vector used for rescoring, if one was given."""
+        return self._rescore_vector
 
     @property
     def oversample(self) -> float | None:

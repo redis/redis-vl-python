@@ -61,8 +61,7 @@ def _decode_vectors(
 ) -> Any | None:
     """Decode one document's stored vector(s) into a 2-D float array.
 
-    Returns None when the document carries no vector, which happens for a
-    document whose fields expired while a background search ran.
+    Returns None when the document carries no value for the field.
     """
     if raw is None:
         return None
@@ -71,8 +70,9 @@ def _decode_vectors(
             raw = raw.decode("utf-8")
         value = json.loads(raw) if isinstance(raw, str) else raw
         arr = np.asarray(value, dtype=np.float64)
-        # A JSONPath can return a single vector, or several for a multi-value
-        # path such as $.vectors[*]; a [*]-style RETURN wraps them in a list.
+        # A single vector comes back as an array; under DIALECT 3 RETURN wraps
+        # every result in an outer list, which also carries all the vectors of
+        # a multi-value path such as $.vectors[*].
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
         elif arr.ndim == 3 and arr.shape[0] == 1:
@@ -95,13 +95,18 @@ def _decode_vectors(
         flat = np.frombuffer(raw, dtype=bfloat16).astype(np.float64)
     else:
         flat = np.frombuffer(raw, dtype=dtype).astype(np.float64)
-    if dims and flat.size % dims:
+    # A hash field holds exactly one vector, so any other length means the
+    # bytes are being read with the wrong datatype.
+    if flat.size != dims:
         raise ValueError(
             f"Rescore field for document {doc_id!r} holds {flat.size} {dtype} "
-            f"values, which is not a multiple of {dims} dimensions. Check "
-            "rescore_dtype."
+            f"values, not {dims}. Check rescore_dtype."
         )
-    return flat.reshape(-1, dims or flat.size)
+    return flat.reshape(1, dims)
+
+
+def _is_multi_value_path(path: str) -> bool:
+    return path.startswith("$") and any(t in path for t in ("[*]", "..", "?(", ":"))
 
 
 def _query_vector(query: "VectorQuery") -> Any:
@@ -132,8 +137,15 @@ def rescore_documents(
         A pair ``(kept, dropped_ids)``. ``kept`` holds at most
         ``query._num_results`` documents in ascending exact distance, with
         ``vector_distance`` replaced by the exact value when the query returns
-        scores. ``dropped_ids`` lists candidates that came back without a
-        vector, which happens only when a document expires mid-search.
+        scores. ``dropped_ids`` lists candidates that came back with no fields
+        at all, which happens when a document expires during a background
+        search on Redis 8.8+.
+
+    Raises:
+        ValueError: If the query no longer returns its rescore field, returns
+            no content, reads a multi-value JSON path below DIALECT 3, or a
+            candidate that came back with other fields lacks the rescore field
+            (for example a document written without its full-precision copy).
     """
     from redisvl.schema import StorageType
 
@@ -150,6 +162,21 @@ def rescore_documents(
             f"{rescore_field!r}. return_fields(..., skip_decode=...) replaces the "
             "returned fields, so call set_rescore() after it."
         )
+    if getattr(query, "_no_content", False):
+        raise ValueError(
+            "A rescoring query needs each candidate's vector, so it cannot use "
+            "no_content()."
+        )
+    if is_json:
+        path = rescore_field
+        if rescore_field == query._vector_field_name:
+            path = getattr(field, "path", None) or rescore_field
+        if _is_multi_value_path(path) and query._dialect < 3:
+            raise ValueError(
+                f"Rescoring from the multi-value JSON path {path!r} needs "
+                "dialect=3: below it, RETURN gives back only the first vector "
+                "of each document."
+            )
     if query.rescore_dtype is not None:
         dtype = query.rescore_dtype
     elif rescore_field == query._vector_field_name:
@@ -164,6 +191,13 @@ def rescore_documents(
         raw = doc.__dict__.get(rescore_field)
         vectors = _decode_vectors(raw, is_json, dtype, dims, doc.id)
         if vectors is None:
+            if set(doc.__dict__) - {"id", "payload"}:
+                raise ValueError(
+                    f"Document {doc.id!r} has no value for the rescore field "
+                    f"{rescore_field!r}. Every document a rescoring query can "
+                    "match must carry it."
+                )
+            # No fields at all: the document expired mid-search.
             dropped.append(doc.id)
             continue
         # A multi-vector JSON document is as close as its closest vector, which
@@ -178,7 +212,7 @@ def rescore_documents(
     for distance, _, doc in candidates[: query._num_results]:
         if keep_score:
             doc.__dict__[query.DISTANCE_ID] = repr(distance)
-        if not query._rescore_field_requested:
+        if query._rescore_field_implicit:
             doc.__dict__.pop(rescore_field, None)
         kept.append(doc)
     return kept, dropped

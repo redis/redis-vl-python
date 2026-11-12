@@ -801,19 +801,15 @@ class BaseSearchIndex:
                 )
 
     def _validate_rescore_query(self, query: VectorQuery, field: Any) -> None:
-        """Reject rescoring settings that would return wrong results."""
-        sortby = getattr(query, "_sortby", None)
-        if sortby is not None and list(sortby.args) != [query.DISTANCE_ID, "ASC"]:
-            raise QueryValidationError(
-                "A rescoring VectorQuery is ordered by its rescored distance, so "
-                "it cannot also sort by another field or descending."
-            )
+        """Warn about rescoring settings that limit the candidates it sees."""
+        if field.attrs.algorithm != VectorIndexAlgorithm.SVS_VAMANA:
+            return
+        # Without a per-query window the index's own applies (server default
+        # 10 when the schema sets none).
         window = query.search_window_size
-        if (
-            field.attrs.algorithm == VectorIndexAlgorithm.SVS_VAMANA
-            and window is not None
-            and window < query.candidate_count
-        ):
+        if window is None:
+            window = getattr(field.attrs, "search_window_size", None) or 10
+        if window < query.candidate_count:
             warnings.warn(
                 f"search_window_size ({window}) is smaller than the "
                 f"{query.candidate_count} candidates the oversampled query asks "

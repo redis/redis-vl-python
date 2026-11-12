@@ -183,6 +183,21 @@ async def test_async_paginate_rejects_count_query():
         [batch async for batch in index.paginate(CountQuery("*"), page_size=2)]
 
 
+def test_paginate_rejects_rescoring_vector_query():
+    index = SearchIndex(_schema())
+    query = VectorQuery([0.1, 0.2], "embedding", oversample=2)
+    with pytest.raises(TypeError, match="cannot be paginated"):
+        list(index.paginate(query, page_size=2))
+
+
+@pytest.mark.asyncio
+async def test_async_paginate_rejects_rescoring_vector_query():
+    index = AsyncSearchIndex(_schema())
+    query = VectorQuery([0.1, 0.2], "embedding", oversample=2)
+    with pytest.raises(TypeError, match="cannot be paginated"):
+        [batch async for batch in index.paginate(query, page_size=2)]
+
+
 def test_paginate_validates_page_size():
     index = SearchIndex(_schema())
     with pytest.raises(TypeError, match="page_size must be an integer"):
