@@ -529,3 +529,37 @@ async def test_async_vectorizer_embeds_records_and_text_queries():
         pipe.execute_command.call_args.args[3]
         == np.array([2, 0, 0], dtype="<f4").tobytes()
     )
+
+
+def test_from_existing_routes_connection_arguments_like_search_index(monkeypatch):
+    captured = {}
+
+    def fake_connection(redis_url=None, **kwargs):
+        captured.update(redis_url=redis_url, **kwargs)
+        client = MagicMock()
+        client.execute_command.return_value = {
+            b"quant-type": b"bin",
+            b"vector-dim": 4,
+            b"hnsw-m": 16,
+        }
+        return client
+
+    monkeypatch.setattr(
+        "redisvl.index.vector_set.RedisConnectionFactory.get_redis_connection",
+        fake_connection,
+    )
+    vs = VectorSet.from_existing(
+        "vs",
+        redis_url="redis://example:6379",
+        socket_timeout=1,
+        connection_kwargs={"ssl": True},
+    )
+    assert captured == {
+        "redis_url": "redis://example:6379",
+        "socket_timeout": 1,
+        "ssl": True,
+    }
+    assert vs.schema.quantization == VectorSetQuantization.BIN
+    assert vs._owns_redis_client
+    with pytest.raises(ValueError, match="redis_url or redis_client"):
+        VectorSet.from_existing("vs")

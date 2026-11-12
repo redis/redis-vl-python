@@ -31,7 +31,7 @@ from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
 from redisvl.exceptions import RedisModuleVersionError, RedisVLError
 from redisvl.index.index import _close_owned_async_client, _close_owned_sync_client
 from redisvl.query.vector_set import VectorSetQuery
-from redisvl.redis.connection import RedisConnectionFactory
+from redisvl.redis.connection import RedisConnectionFactory, _split_from_existing_kwargs
 from redisvl.schema.vector_set import VectorSetSchema
 from redisvl.types import AsyncRedisClient, SyncRedisClient
 from redisvl.utils.log import get_logger
@@ -116,6 +116,21 @@ class BaseVectorSet:
                 f"but the schema declares dims={self.schema.dims}"
             )
         self.vectorizer = vectorizer
+
+    @staticmethod
+    def _existing_kwargs(
+        redis_client: Any, redis_url: str | None, kwargs: dict[str, Any]
+    ) -> tuple[Any, dict[str, Any]]:
+        """Split ``from_existing`` arguments the way ``SearchIndex`` does."""
+        if redis_client is None and redis_url is None:
+            raise ValueError("Must provide either a redis_url or redis_client")
+        kwargs = dict(kwargs)
+        vectorizer = kwargs.pop("vectorizer", None)
+        init_kwargs, connection_kwargs = _split_from_existing_kwargs(kwargs)
+        init_kwargs.update(redis_client=redis_client, redis_url=redis_url)
+        if connection_kwargs:
+            init_kwargs["connection_kwargs"] = connection_kwargs
+        return vectorizer, init_kwargs
 
     def _adopt_existing(self, info: dict[str, Any], vectorizer: Any) -> None:
         """Replace the probe schema with the one recovered from ``VINFO``."""
@@ -404,18 +419,33 @@ class VectorSet(BaseVectorSet):
         super().__init__(schema, redis_client=redis_client, **kwargs)
 
     @classmethod
-    def from_existing(cls, name: str, **kwargs: Any) -> "VectorSet":
+    def from_existing(
+        cls,
+        name: str,
+        redis_client: SyncRedisClient | None = None,
+        redis_url: str | None = None,
+        **kwargs: Any,
+    ) -> "VectorSet":
         """Build a client for an existing vector set from its ``VINFO``.
 
         Args:
             name (str): The key of the existing vector set.
-            **kwargs: Connection arguments, as for the constructor.
+            redis_client (Optional[Redis]): An existing sync client.
+            redis_url (Optional[str]): A URL to connect to when no client is
+                given.
+            vectorizer (Optional[BaseVectorizer]): Attached after ``VINFO``;
+                its ``dims`` must match the existing set.
+            owns_client (Optional[bool]): As for the constructor.
+            connection_kwargs (Optional[dict]): Redis client connection args.
+                Other keyword arguments are treated the same way, as in
+                :meth:`SearchIndex.from_existing`.
 
         Raises:
+            ValueError: If neither redis_url nor redis_client is given.
             RedisVLError: If the key does not hold a vector set.
         """
-        vectorizer = kwargs.pop("vectorizer", None)
-        probe = cls(VectorSetSchema(name=name, dims=1), **kwargs)
+        vectorizer, init_kwargs = cls._existing_kwargs(redis_client, redis_url, kwargs)
+        probe = cls(VectorSetSchema(name=name, dims=1), **init_kwargs)
         probe._adopt_existing(probe.info(), vectorizer)
         return probe
 
@@ -725,10 +755,16 @@ class AsyncVectorSet(BaseVectorSet):
         super().__init__(schema, redis_client=redis_client, **kwargs)
 
     @classmethod
-    async def from_existing(cls, name: str, **kwargs: Any) -> "AsyncVectorSet":
-        """Build a client for an existing vector set from its ``VINFO``."""
-        vectorizer = kwargs.pop("vectorizer", None)
-        probe = cls(VectorSetSchema(name=name, dims=1), **kwargs)
+    async def from_existing(
+        cls,
+        name: str,
+        redis_client: AsyncRedisClient | None = None,
+        redis_url: str | None = None,
+        **kwargs: Any,
+    ) -> "AsyncVectorSet":
+        """Async version of :meth:`VectorSet.from_existing`."""
+        vectorizer, init_kwargs = cls._existing_kwargs(redis_client, redis_url, kwargs)
+        probe = cls(VectorSetSchema(name=name, dims=1), **init_kwargs)
         probe._adopt_existing(await probe.info(), vectorizer)
         return probe
 
