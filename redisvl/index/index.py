@@ -31,6 +31,7 @@ from redis.exceptions import RedisClusterException
 
 from redisvl.query.hybrid import HybridQuery
 from redisvl.query.query import VectorQuery
+from redisvl.query.rescore import rescore_documents
 from redisvl.query.sql import SQLQuery
 from redisvl.redis.utils import (
     _keys_share_hash_tag,
@@ -486,6 +487,12 @@ def process_results(
     # (the Redis 8.8+ background-WORKERS expiry race); warned once per query.
     skipped_ids: list[Any] = []
 
+    docs = results.docs
+    if isinstance(query, VectorQuery) and query.rescoring:
+        # Re-rank the oversampled candidates before anything else touches the
+        # distance, so normalization below applies to the exact value.
+        docs, skipped_ids = rescore_documents(docs, query, schema)
+
     # Process records
     def _process(doc: "Document") -> Any:
         doc_dict = doc.__dict__
@@ -521,7 +528,7 @@ def process_results(
 
         return doc_dict
 
-    processed = [_process(doc) for doc in results.docs]
+    processed = [_process(doc) for doc in docs]
     if skipped_ids:
         logger.warning(
             "Skipped %d matched document(s) with missing field data (likely "
@@ -762,6 +769,8 @@ class BaseSearchIndex:
                 raise QueryValidationError(
                     "Vector field using 'flat' algorithm does not support EF_RUNTIME query parameter."
                 )
+            if query.rescoring:
+                self._validate_rescore_query(query, field)
 
         # Warn if using query-time stopwords with index-level STOPWORDS 0
         if isinstance(query, (TextQuery, AggregateHybridQuery)):
@@ -790,6 +799,29 @@ class BaseSearchIndex:
                     UserWarning,
                     stacklevel=3,
                 )
+
+    def _validate_rescore_query(self, query: VectorQuery, field: Any) -> None:
+        """Reject rescoring settings that would return wrong results."""
+        sortby = getattr(query, "_sortby", None)
+        if sortby is not None and list(sortby.args) != [query.DISTANCE_ID, "ASC"]:
+            raise QueryValidationError(
+                "A rescoring VectorQuery is ordered by its rescored distance, so "
+                "it cannot also sort by another field or descending."
+            )
+        window = query.search_window_size
+        if (
+            field.attrs.algorithm == VectorIndexAlgorithm.SVS_VAMANA
+            and window is not None
+            and window < query.candidate_count
+        ):
+            warnings.warn(
+                f"search_window_size ({window}) is smaller than the "
+                f"{query.candidate_count} candidates the oversampled query asks "
+                "for, which limits how many good candidates SVS-VAMANA can find. "
+                "Set search_window_size to at least the candidate count.",
+                UserWarning,
+                stacklevel=5,
+            )
 
     def _validate_hybrid_query(self, query: Any) -> None:
         """Validate that a hybrid query can be executed."""
@@ -2298,6 +2330,12 @@ class SearchIndex(BaseSearchIndex):
                 "CountQuery cannot be paginated: it returns a match count rather "
                 "than documents. Use index.query(query) instead."
             )
+        if isinstance(query, VectorQuery) and query.rescoring:
+            raise TypeError(
+                "A rescoring VectorQuery cannot be paginated: each page would "
+                "rescore a different window of candidates. Raise num_results "
+                "instead."
+            )
 
         offset = 0
         carried_drops = 0
@@ -3664,6 +3702,12 @@ class AsyncSearchIndex(BaseSearchIndex):
             raise TypeError(
                 "CountQuery cannot be paginated: it returns a match count rather "
                 "than documents. Use index.query(query) instead."
+            )
+        if isinstance(query, VectorQuery) and query.rescoring:
+            raise TypeError(
+                "A rescoring VectorQuery cannot be paginated: each page would "
+                "rescore a different window of candidates. Raise num_results "
+                "instead."
             )
 
         first = 0

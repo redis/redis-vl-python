@@ -61,6 +61,33 @@ VectorQuery
           search_buffer_capacity=30
       )
 
+.. note::
+   **Oversample-and-rescore**
+
+   ``oversample`` asks the index for ``ceil(num_results * oversample)``
+   candidates, returns each candidate's stored vector in the same reply, and
+   re-ranks them client-side by exact distance before keeping the best
+   ``num_results``. The rescored ``vector_distance`` uses the index's own
+   definitions (COSINE ``1 - cos``, L2 squared Euclidean, IP ``1 - dot``), so
+   thresholds keep their meaning. It recovers recall lost to a compressed
+   SVS-VAMANA index with no schema change, because the stored field still holds
+   the vector that was written. For an index whose vector field is ``int8``,
+   ``uint8``, ``float16`` or ``bfloat16``, name an unindexed full-precision copy
+   with ``rescore_field`` (and ``rescore_dtype`` if it is not float32), and pass
+   the full-precision query as ``rescore_vector`` when the search vector is a
+   quantised encoding. A rescoring query cannot be paginated or sorted by
+   another field.
+
+   .. code-block:: python
+
+      query = VectorQuery(
+          vector=[0.1, 0.2, 0.3],
+          vector_field_name="embedding",
+          num_results=10,
+          oversample=4,            # fetch 40 candidates, keep the best 10
+          search_window_size=40,   # SVS-VAMANA: at least the candidate count
+      )
+
 
 VectorRangeQuery
 ================

@@ -31,7 +31,7 @@ How-to guides are **task-oriented** recipes that help you accomplish specific go
 :::{grid-item-card} ⚡ Optimization
 
 - [Rerank Search Results](../06_rerankers.ipynb): improve relevance with cross-encoders and rerankers
-- [Optimize Indexes with SVS-VAMANA](../09_svs_vamana.ipynb): graph-based vector search with compression
+- [Optimize Indexes with SVS-VAMANA](../09_svs_vamana.ipynb): graph-based vector search with compression, and recovering its recall with oversample-and-rescore
 :::
 
 :::{grid-item-card} 💾 Storage

@@ -1,3 +1,4 @@
+import math
 from enum import Enum
 from typing import Any, Self
 
@@ -455,6 +456,10 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
         use_search_history: str | None = None,
         search_buffer_capacity: int | None = None,
         normalize_vector_distance: bool = False,
+        oversample: float | None = None,
+        rescore_field: str | None = None,
+        rescore_dtype: str | None = None,
+        rescore_vector: list[float] | None = None,
     ):
         """A query for running a vector search along with an optional filter
         expression.
@@ -516,6 +521,30 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
                 the magnitude of the vector. Setting this flag to true converts COSINE and L2 distance
                 to a similarity score between 0 and 1. Note: setting this flag to true for IP will
                 throw a warning since by definition COSINE similarity is normalized IP.
+            oversample (Optional[float]): Turns on oversample-and-rescore. The
+                index is asked for ``ceil(num_results * oversample)`` candidates,
+                each candidate's stored vector comes back in the same reply, and
+                the client re-scores them with the exact distance for the field's
+                metric and keeps the best ``num_results``. Must be at least 1.
+                Useful when the index is approximate or compressed, for example
+                SVS-VAMANA with ``compression``. Defaults to None (off).
+            rescore_field (Optional[str]): The field holding the vectors to
+                re-score against. Defaults to ``vector_field_name``, whose stored
+                value is the vector the application wrote. Name an unindexed
+                field (a hash field name, or a JSONPath such as
+                ``"$.embedding_fp32"`` on JSON) to re-score against a
+                higher-precision copy kept beside a FLOAT16, BFLOAT16, INT8 or
+                UINT8 index. Requires ``oversample``.
+            rescore_dtype (Optional[str]): The datatype of the vectors in
+                ``rescore_field`` on hash storage. Defaults to the schema's
+                datatype when ``rescore_field`` is the indexed vector field, and
+                to ``"float32"`` otherwise. Ignored on JSON storage, where
+                vectors are JSON arrays. Requires ``oversample``.
+            rescore_vector (Optional[List[float]]): The query vector to re-score
+                with, in the same space as ``rescore_field``. Defaults to
+                ``vector``. Pass it when ``vector`` is a quantised encoding, for
+                example an INT8 query against an INT8 index whose float32 source
+                vectors sit in ``rescore_field``. Requires ``oversample``.
 
         Raises:
             TypeError: If filter_expression is not of type redisvl.query.FilterExpression
@@ -534,6 +563,11 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
         self._use_search_history: str | None = None
         self._search_buffer_capacity: int | None = None
         self._normalize_vector_distance = normalize_vector_distance
+        self._oversample: float | None = None
+        self._rescore_field: str | None = None
+        self._rescore_dtype: str | None = None
+        self._rescore_vector: list[float] | None = None
+        self._rescore_field_requested = False
         self.set_filter(filter_expression)
 
         # Initialize the base query
@@ -545,6 +579,16 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
             self.return_fields(*return_fields)
 
         self.paging(0, self._num_results).dialect(dialect)
+
+        if oversample is not None:
+            self.set_rescore(oversample, rescore_field, rescore_dtype, rescore_vector)
+        elif any(
+            option is not None
+            for option in (rescore_field, rescore_dtype, rescore_vector)
+        ):
+            raise ValueError(
+                "rescore_field, rescore_dtype and rescore_vector require oversample"
+            )
 
         if return_score:
             self.return_fields(self.DISTANCE_ID)
@@ -584,10 +628,9 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
         rendered_filter = render_filter(self._filter_expression)
         prefilter = "*" if rendered_filter is None else f"({rendered_filter})"
 
-        # Base KNN query
-        knn_query = (
-            f"KNN {self._num_results} @{self._vector_field_name} ${self.VECTOR_PARAM}"
-        )
+        # Base KNN query. When rescoring, the index is asked for the oversampled
+        # candidate count and the client keeps the best num_results.
+        knn_query = f"KNN {self.candidate_count} @{self._vector_field_name} ${self.VECTOR_PARAM}"
 
         # Add hybrid policy parameters if specified
         if self._hybrid_policy:
@@ -619,6 +662,104 @@ class VectorQuery(BaseVectorQuery, BaseQuery):
         knn_query += f" AS {self.DISTANCE_ID}"
 
         return f"{prefilter}=>[{knn_query}]"
+
+    def set_rescore(
+        self,
+        oversample: float,
+        rescore_field: str | None = None,
+        rescore_dtype: str | None = None,
+        rescore_vector: list[float] | None = None,
+    ):
+        """Turn on oversample-and-rescore for the query.
+
+        The index is asked for ``ceil(num_results * oversample)`` candidates
+        ranked by its own (possibly approximate) distance. The stored vector of
+        each candidate is returned in the same ``FT.SEARCH`` reply, so rescoring
+        costs no extra round trip. The client recomputes the exact distance with
+        the vector field's metric (COSINE ``1 - cos``, L2 squared Euclidean, IP
+        ``1 - dot``, the same scale the index reports) and keeps the best
+        ``num_results``.
+
+        Args:
+            oversample (float): The over-fetch factor, at least 1. A value of 1
+                re-scores the requested candidates without fetching more.
+            rescore_field (Optional[str]): The field holding the vectors to
+                re-score against. Defaults to the indexed vector field.
+            rescore_dtype (Optional[str]): The datatype of hash-stored vectors
+                in ``rescore_field``. See the class docstring for defaults.
+            rescore_vector (Optional[List[float]]): The query vector to
+                re-score with. Defaults to the query's own vector.
+
+        Raises:
+            TypeError: If oversample is not a number.
+            ValueError: If oversample is less than 1.
+        """
+        if isinstance(oversample, bool) or not isinstance(oversample, (int, float)):
+            raise TypeError("oversample must be a number")
+        if not math.isfinite(oversample) or oversample < 1:
+            raise ValueError("oversample must be a finite number >= 1")
+        if rescore_field is not None and (
+            not isinstance(rescore_field, str) or not rescore_field
+        ):
+            raise ValueError("rescore_field must be a non-empty string")
+        if rescore_dtype is not None:
+            if not isinstance(rescore_dtype, str):
+                raise TypeError("rescore_dtype must be a string")
+            rescore_dtype = rescore_dtype.lower()
+
+        field = rescore_field or self._vector_field_name
+        if field != self._rescore_field:
+            # Return the rescore vectors undecoded. A field the caller asked
+            # for explicitly stays in the results; one added only for rescoring
+            # is stripped from them afterwards.
+            self._rescore_field_requested = field in self._return_fields
+            if field in self._return_fields:
+                self._return_fields_decode_as[field] = None
+            else:
+                RedisQuery.return_field(self, field, decode_field=False)
+
+        self._oversample = float(oversample)
+        self._rescore_field = field
+        self._rescore_dtype = rescore_dtype
+        self._rescore_vector = (
+            None if rescore_vector is None else [float(v) for v in rescore_vector]
+        )
+        self.paging(0, self.candidate_count)
+
+        # Invalidate the query string
+        self._built_query_string = None
+        return self
+
+    @property
+    def oversample(self) -> float | None:
+        """The oversampling factor, or None when rescoring is off."""
+        return self._oversample
+
+    @property
+    def rescore_field(self) -> str | None:
+        """The field rescoring reads vectors from, or None when it is off."""
+        return self._rescore_field
+
+    @property
+    def rescore_dtype(self) -> str | None:
+        """The explicit datatype of the rescore vectors, if one was given."""
+        return self._rescore_dtype
+
+    @property
+    def rescoring(self) -> bool:
+        """Whether oversample-and-rescore is on."""
+        return self._oversample is not None
+
+    @property
+    def candidate_count(self) -> int:
+        """The number of nearest neighbours requested from the index.
+
+        Equal to ``num_results`` unless rescoring is on, in which case it is
+        ``ceil(num_results * oversample)``.
+        """
+        if self._oversample is None:
+            return self._num_results
+        return math.ceil(self._num_results * self._oversample)
 
     def set_hybrid_policy(self, hybrid_policy: str):
         """Set the hybrid policy for the query.
