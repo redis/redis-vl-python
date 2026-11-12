@@ -17,6 +17,7 @@ from redisvl.schema.schema import IndexInfo, IndexSchema, StorageType
 
 # Expose validation functionality
 from redisvl.schema.validation import validate_object
+from redisvl.schema.vector_set import VectorSetQuantization, VectorSetSchema
 
 __all__ = [
     "IndexSchema",
@@ -36,4 +37,6 @@ __all__ = [
     "HNSWVectorField",
     "SVSVectorField",
     "validate_object",
+    "VectorSetSchema",
+    "VectorSetQuantization",
 ]

@@ -37,6 +37,7 @@ How-to guides are **task-oriented** recipes that help you accomplish specific go
 :::{grid-item-card} 💾 Storage
 
 - [Choose a Storage Type](../05_hash_vs_json.ipynb): Hash vs JSON formats and nested data
+- [Use Redis Vector Sets](../16_vector_sets.ipynb): the native vector set data type, with filters and a vectorizer
 - [Migrate an Index](migrate-indexes.md): use the migrator helper, wizard, plan, apply, and validate workflow
 - [Migrate an Index: Quantization, Resume, Backup, Wizard](../14_index_migration.ipynb): hands-on notebook for vector quantization with crash-safe resume, rollback, and wizard flow
 :::
@@ -68,6 +69,7 @@ How-to guides are **task-oriented** recipes that help you accomplish specific go
 | Improve search accuracy | [Rerank Search Results](../06_rerankers.ipynb) |
 | Optimize index performance | [Optimize Indexes with SVS-VAMANA](../09_svs_vamana.ipynb) |
 | Decide on storage format | [Choose a Storage Type](../05_hash_vs_json.ipynb) |
+| Store and search vectors without an index schema | [Use Redis Vector Sets](../16_vector_sets.ipynb) |
 | Manage indices from terminal | [Manage Indices with the CLI](../cli.ipynb) |
 | Expose an index through MCP | [Run RedisVL MCP](mcp.md) |
 | Authenticate the MCP server | [Authenticate RedisVL MCP](mcp_authentication.md) |
@@ -86,6 +88,7 @@ Tune the Semantic Cache with Telemetry <../15_semantic_cache_observability>
 Query and Filter Data <../02_complex_filtering>
 Create Embeddings with Vectorizers <../04_vectorizers>
 Choose a Storage Type <../05_hash_vs_json>
+Use Redis Vector Sets <../16_vector_sets>
 Rerank Search Results <../06_rerankers>
 Optimize Indexes with SVS-VAMANA <../09_svs_vamana>
 Cache Embeddings <../10_embeddings_cache>

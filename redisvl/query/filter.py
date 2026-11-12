@@ -2,6 +2,7 @@ import datetime
 import math
 import numbers
 import re
+from dataclasses import dataclass
 from enum import Enum
 from functools import wraps
 from typing import Any, Callable
@@ -39,6 +40,24 @@ class FilterOperator(Enum):
     BETWEEN = 11
 
 
+@dataclass(frozen=True)
+class FilterClause:
+    """The structured form of one leaf filter.
+
+    Attributes:
+        kind: The ``FilterField`` subclass that built it, e.g. ``"Tag"``.
+        field: The field name.
+        operator: The operator applied. ``between`` ranges use ``BETWEEN``
+            and ``NOT_BETWEEN``, whose value is ``(start, end, inclusive)``.
+        value: The value, with lists frozen to tuples.
+    """
+
+    kind: str
+    field: str
+    operator: "FilterOperator | str"
+    value: Any
+
+
 class FilterField:
     escaper: TokenEscaper = TokenEscaper()
     OPERATORS: dict[FilterOperator, str] = {}
@@ -74,6 +93,21 @@ class FilterField:
             )
         self._value = val
         self._operator = operator
+
+    def _expression(self) -> "FilterExpression":
+        """Build the leaf expression for the operator just applied.
+
+        The leaf keeps a frozen copy of the field, operator and value beside
+        its rendered string. ``FilterField`` objects are mutable and often
+        reused (``t == "a"`` then ``t == "b"`` rewrite one object), so the copy
+        is taken now. Translators to other filter languages, such as the vector
+        set one, read it instead of parsing the RediSearch string.
+        """
+        value = self._value
+        if isinstance(value, list):
+            value = tuple(value)
+        clause = FilterClause(type(self).__name__, self._field, self._operator, value)
+        return FilterExpression(str(self), _clause=clause)
 
     def is_missing(self) -> "FilterExpression":
         """Create a filter expression for documents missing this field.
@@ -172,7 +206,7 @@ class Tag(FilterField):
             f = Tag("brand") == "nike"
         """
         self._set_tag_value(other, FilterOperator.EQ)
-        return FilterExpression(str(self))
+        return self._expression()
 
     @check_operator_misuse
     def __ne__(self, other: list[str] | str) -> "FilterExpression":
@@ -188,7 +222,7 @@ class Tag(FilterField):
 
         """
         self._set_tag_value(other, FilterOperator.NE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __mod__(self, other: list[str] | str) -> "FilterExpression":
         """Create a Tag wildcard filter expression for pattern matching.
@@ -216,7 +250,7 @@ class Tag(FilterField):
 
         """
         self._set_tag_value(other, FilterOperator.LIKE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     @property
     def _formatted_tag_value(self) -> str:
@@ -523,7 +557,7 @@ class Num(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.EQ)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __ne__(self, other: int | float) -> "FilterExpression":
         """Create a Numeric inequality filter expression.
@@ -539,7 +573,7 @@ class Num(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.NE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __gt__(self, other: int | float) -> "FilterExpression":
         """Create a Numeric greater than filter expression.
@@ -555,7 +589,7 @@ class Num(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.GT)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __lt__(self, other: int | float) -> "FilterExpression":
         """Create a Numeric less than filter expression.
@@ -571,7 +605,7 @@ class Num(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.LT)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __ge__(self, other: int | float) -> "FilterExpression":
         """Create a Numeric greater than or equal to filter expression.
@@ -587,7 +621,7 @@ class Num(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.GE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __le__(self, other: int | float) -> "FilterExpression":
         """Create a Numeric less than or equal to filter expression.
@@ -603,7 +637,7 @@ class Num(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.LE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     @staticmethod
     def _validate_inclusive_string(inclusive: str) -> Inclusive:
@@ -684,7 +718,13 @@ class Num(FilterField):
         inclusive_value = self._validate_inclusive_string(inclusive)
 
         return FilterExpression(
-            self._format_inclusive_between(inclusive_value, checked_start, checked_end)
+            self._format_inclusive_between(inclusive_value, checked_start, checked_end),
+            _clause=FilterClause(
+                type(self).__name__,
+                self._field,
+                "BETWEEN",
+                (checked_start, checked_end, inclusive_value.value),
+            ),
         )
 
     def __str__(self) -> str:
@@ -760,7 +800,7 @@ class Text(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.EQ)
-        return FilterExpression(str(self))
+        return self._expression()
 
     @check_operator_misuse
     def __ne__(self, other: str) -> "FilterExpression":
@@ -779,7 +819,7 @@ class Text(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.NE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __mod__(self, other: str) -> "FilterExpression":
         """Create a Text "LIKE" filter expression. A flexible expression that
@@ -808,7 +848,7 @@ class Text(FilterField):
 
         """
         self._set_value(other, self.SUPPORTED_VAL_TYPES, FilterOperator.LIKE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __str__(self) -> str:
         """Return the Redis Query string for the Text filter"""
@@ -874,11 +914,13 @@ class FilterExpression:
         operator: FilterOperator | None = None,
         left: "FilterExpression | None" = None,
         right: "FilterExpression | None" = None,
+        _clause: FilterClause | None = None,
     ):
         self._filter = _filter
         self._operator = operator
         self._left = left
         self._right = right
+        self._clause = _clause
 
     def __and__(self, other) -> "FilterExpression":
         return FilterExpression(operator=FilterOperator.AND, left=self, right=other)
@@ -1134,7 +1176,7 @@ class Timestamp(Num):
 
         timestamp = self._convert_to_timestamp(other)
         self._set_value(timestamp, self.SUPPORTED_TYPES, FilterOperator.EQ)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __ne__(
         self, other: datetime.datetime | datetime.date | str | int | float
@@ -1159,12 +1201,18 @@ class Timestamp(Num):
             start_ts = self._convert_to_timestamp(other)
             end_ts = self._convert_to_timestamp(other, end_date=True)
             return FilterExpression(
-                self.OPERATOR_MAP[FilterOperator.NE] % (self._field, start_ts, end_ts)
+                self.OPERATOR_MAP[FilterOperator.NE] % (self._field, start_ts, end_ts),
+                _clause=FilterClause(
+                    type(self).__name__,
+                    self._field,
+                    "NOT_BETWEEN",
+                    (start_ts, end_ts, Inclusive.BOTH.value),
+                ),
             )
 
         timestamp = self._convert_to_timestamp(other)
         self._set_value(timestamp, self.SUPPORTED_TYPES, FilterOperator.NE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __gt__(self, other):
         """
@@ -1183,7 +1231,7 @@ class Timestamp(Num):
         # bound skips the whole day rather than just its first instant.
         timestamp = self._convert_to_timestamp(other, end_date=True)
         self._set_value(timestamp, self.SUPPORTED_TYPES, FilterOperator.GT)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __lt__(self, other):
         """
@@ -1200,7 +1248,7 @@ class Timestamp(Num):
         """
         timestamp = self._convert_to_timestamp(other)
         self._set_value(timestamp, self.SUPPORTED_TYPES, FilterOperator.LT)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __ge__(self, other):
         """
@@ -1217,7 +1265,7 @@ class Timestamp(Num):
         """
         timestamp = self._convert_to_timestamp(other)
         self._set_value(timestamp, self.SUPPORTED_TYPES, FilterOperator.GE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def __le__(self, other):
         """
@@ -1236,7 +1284,7 @@ class Timestamp(Num):
         # bound covers the whole day rather than just its first instant.
         timestamp = self._convert_to_timestamp(other, end_date=True)
         self._set_value(timestamp, self.SUPPORTED_TYPES, FilterOperator.LE)
-        return FilterExpression(str(self))
+        return self._expression()
 
     def between(self, start, end, inclusive: str = "both"):
         """
@@ -1262,4 +1310,12 @@ class Timestamp(Num):
 
         expression = self._format_inclusive_between(inclusive, start_ts, end_ts)
 
-        return FilterExpression(expression)
+        return FilterExpression(
+            expression,
+            _clause=FilterClause(
+                type(self).__name__,
+                self._field,
+                "BETWEEN",
+                (start_ts, end_ts, inclusive.value),
+            ),
+        )

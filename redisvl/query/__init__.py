@@ -16,6 +16,7 @@ from redisvl.query.query import (
     VectorRangeQuery,
 )
 from redisvl.query.sql import SQLQuery
+from redisvl.query.vector_set import VectorSetQuery
 
 __all__ = [
     "BaseQuery",
@@ -32,4 +33,5 @@ __all__ = [
     "MultiVectorQuery",
     "Vector",
     "SQLQuery",
+    "VectorSetQuery",
 ]
