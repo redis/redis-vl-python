@@ -57,7 +57,7 @@ _BETWEEN_OPERATORS = {
 
 
 def _field(name: str) -> str:
-    if not _FIELD_NAME.match(name):
+    if not _FIELD_NAME.fullmatch(name):
         raise ValueError(
             f"Vector set filters can only reference top-level attributes named "
             f"with ASCII letters, digits, '_' and '-'; {name!r} is not one."
@@ -77,11 +77,11 @@ def _string(value: str) -> str:
 
 
 def _number(value: Any) -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
     number = float(value)
     if not math.isfinite(number):
         raise ValueError(f"Vector set filters cannot compare with {value!r}")
-    if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
     # Positional notation: the filter grammar rejects a negative exponent such
     # as 1.5e-3 (measured on Redis 8.10).
     return np.format_float_positional(number, trim="-")

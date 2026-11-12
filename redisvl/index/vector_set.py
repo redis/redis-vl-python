@@ -29,6 +29,7 @@ from redis.asyncio import Redis as AsyncRedis
 from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
 
 from redisvl.exceptions import RedisModuleVersionError, RedisVLError
+from redisvl.index.index import _close_owned_async_client, _close_owned_sync_client
 from redisvl.query.vector_set import VectorSetQuery
 from redisvl.redis.connection import RedisConnectionFactory
 from redisvl.schema.vector_set import VectorSetSchema
@@ -53,28 +54,15 @@ def _str(value: Any) -> str:
 def _attributes(raw: Any) -> dict[str, Any]:
     if raw is None or raw == b"" or raw == "":
         return {}
+    if isinstance(raw, dict):
+        # redis-py's own vset() API installs a VGETATTR callback on the client
+        # that already parses the JSON.
+        return raw
     return json.loads(_str(raw))
 
 
 def _score(raw: Any) -> float:
     return float(_str(raw)) if isinstance(raw, (bytes, str)) else float(raw)
-
-
-def _close_sync(client: SyncRedisClient) -> None:
-    try:
-        client.close()
-    except Exception:
-        pass
-
-
-def _close_async(client: AsyncRedisClient) -> None:
-    async def _aclose() -> None:
-        await client.aclose()
-
-    try:
-        sync_wrapper(_aclose)()
-    except Exception:
-        pass
 
 
 class BaseVectorSet:
@@ -94,13 +82,9 @@ class BaseVectorSet:
     ):
         if not isinstance(schema, VectorSetSchema):
             raise ValueError("Must provide a valid VectorSetSchema object")
-        if vectorizer is not None and vectorizer.dims != schema.dims:
-            raise ValueError(
-                f"The vectorizer produces {vectorizer.dims}-dimensional vectors "
-                f"but the schema declares dims={schema.dims}"
-            )
         self.schema = schema
-        self.vectorizer = vectorizer
+        self.vectorizer: "BaseVectorizer | None" = None
+        self._attach_vectorizer(vectorizer)
         self._redis_url = redis_url
         self._connection_kwargs = connection_kwargs or {}
         self._lib_name: str | None = kwargs.pop("lib_name", None)
@@ -124,6 +108,33 @@ class BaseVectorSet:
     def from_yaml(cls, schema_path: str, **kwargs: Any):
         """Create a vector set client from a YAML schema file."""
         return cls(VectorSetSchema.from_yaml(schema_path), **kwargs)
+
+    def _attach_vectorizer(self, vectorizer: "BaseVectorizer | None") -> None:
+        if vectorizer is not None and vectorizer.dims != self.schema.dims:
+            raise ValueError(
+                f"The vectorizer produces {vectorizer.dims}-dimensional vectors "
+                f"but the schema declares dims={self.schema.dims}"
+            )
+        self.vectorizer = vectorizer
+
+    def _adopt_existing(self, info: dict[str, Any], vectorizer: Any) -> None:
+        """Replace the probe schema with the one recovered from ``VINFO``."""
+        if not info:
+            raise RedisVLError(f"No vector set found at key {self.name!r}")
+        self.schema = VectorSetSchema._from_vinfo(self.name, info)
+        self._attach_vectorizer(vectorizer)
+
+    def _text_queries(self, queries: list[VectorSetQuery]) -> list[str]:
+        texts = [q.text for q in queries if q.text is not None]
+        if texts and self.vectorizer is None:
+            raise ValueError("A text query needs a vector set with a vectorizer")
+        return texts
+
+    @staticmethod
+    def _query_vectors(queries: list[VectorSetQuery], embedded: list[Any]) -> list[Any]:
+        """Pair each query with its vector, taking text embeddings in order."""
+        remaining = iter(embedded)
+        return [next(remaining) if q.text is not None else q.vector for q in queries]
 
     @property
     def name(self) -> str:
@@ -381,7 +392,7 @@ class VectorSet(BaseVectorSet):
             object created.
     """
 
-    _finalizer_close_client = staticmethod(_close_sync)
+    _finalizer_close_client = staticmethod(_close_owned_sync_client)
 
     def __init__(self, schema: VectorSetSchema, redis_client: Any = None, **kwargs):
         if isinstance(redis_client, (AsyncRedis, AsyncRedisCluster)):
@@ -403,11 +414,9 @@ class VectorSet(BaseVectorSet):
         Raises:
             RedisVLError: If the key does not hold a vector set.
         """
+        vectorizer = kwargs.pop("vectorizer", None)
         probe = cls(VectorSetSchema(name=name, dims=1), **kwargs)
-        info = probe.info()
-        if not info:
-            raise RedisVLError(f"No vector set found at key {name!r}")
-        probe.schema = VectorSetSchema._from_vinfo(name, info)
+        probe._adopt_existing(probe.info(), vectorizer)
         return probe
 
     @property
@@ -547,11 +556,15 @@ class VectorSet(BaseVectorSet):
         """Return an element's attributes, and optionally its vector.
 
         The vector is the server's reconstruction (``VEMB``), which is
-        approximate under ``q8`` and ``bin`` quantization.
+        approximate under ``q8`` and ``bin`` quantisation.
 
         Returns:
             Optional[dict]: ``{"id", "attributes"[, "vector"]}``, or None if the
             element does not exist.
+
+        Raises:
+            RedisVLError: If the server rejects one of the reads, such as
+                ``VEMB`` under an ACL that forbids it.
         """
         with self._redis_client.pipeline(transaction=False) as pipe:
             pipe.execute_command("VISMEMBER", self.name, id)
@@ -564,7 +577,12 @@ class VectorSet(BaseVectorSet):
                 raise self._wrap_error("fetch", replies[0])
             return None
         result: dict[str, Any] = {"id": id, "attributes": _attributes(replies[1])}
-        if with_vector and not isinstance(replies[2], Exception):
+        if with_vector:
+            if isinstance(replies[2], Exception):
+                raise self._wrap_error("VEMB", replies[2])
+            if replies[2] is None:
+                # Removed by another client between the pipelined commands.
+                return None
             result["vector"] = self._parse_vector(replies[2])
         return result
 
@@ -651,8 +669,14 @@ class VectorSet(BaseVectorSet):
         return self._parse_vsim(self._execute("VSIM", *args), query)
 
     def batch_query(self, queries: list[VectorSetQuery]) -> list[list[dict[str, Any]]]:
-        """Run several queries in one pipelined round trip."""
-        args = [self._vsim_args(q, self._query_vector(q)) for q in queries]
+        """Run several queries in one pipelined round trip.
+
+        Text queries are embedded together with one ``embed_many`` call.
+        """
+        texts = self._text_queries(queries)
+        embedded = self.vectorizer.embed_many(texts) if texts else []  # type: ignore[union-attr]
+        vectors = self._query_vectors(queries, embedded)
+        args = [self._vsim_args(q, v) for q, v in zip(queries, vectors)]
         with self._redis_client.pipeline(transaction=False) as pipe:
             for command in args:
                 pipe.execute_command(*command)
@@ -687,7 +711,7 @@ class AsyncVectorSet(BaseVectorSet):
     :meth:`iter_ids` is an async iterator.
     """
 
-    _finalizer_close_client = staticmethod(_close_async)
+    _finalizer_close_client = staticmethod(_close_owned_async_client)
 
     def __init__(self, schema: VectorSetSchema, redis_client: Any = None, **kwargs):
         if isinstance(redis_client, (Redis, RedisCluster)):
@@ -703,11 +727,9 @@ class AsyncVectorSet(BaseVectorSet):
     @classmethod
     async def from_existing(cls, name: str, **kwargs: Any) -> "AsyncVectorSet":
         """Build a client for an existing vector set from its ``VINFO``."""
+        vectorizer = kwargs.pop("vectorizer", None)
         probe = cls(VectorSetSchema(name=name, dims=1), **kwargs)
-        info = await probe.info()
-        if not info:
-            raise RedisVLError(f"No vector set found at key {name!r}")
-        probe.schema = VectorSetSchema._from_vinfo(name, info)
+        probe._adopt_existing(await probe.info(), vectorizer)
         return probe
 
     async def _get_client(self) -> AsyncRedisClient:
@@ -819,7 +841,12 @@ class AsyncVectorSet(BaseVectorSet):
                 raise self._wrap_error("fetch", replies[0])
             return None
         result: dict[str, Any] = {"id": id, "attributes": _attributes(replies[1])}
-        if with_vector and not isinstance(replies[2], Exception):
+        if with_vector:
+            if isinstance(replies[2], Exception):
+                raise self._wrap_error("VEMB", replies[2])
+            if replies[2] is None:
+                # Removed by another client between the pipelined commands.
+                return None
             result["vector"] = self._parse_vector(replies[2])
         return result
 
@@ -897,7 +924,10 @@ class AsyncVectorSet(BaseVectorSet):
         self, queries: list[VectorSetQuery]
     ) -> list[list[dict[str, Any]]]:
         """Async version of :meth:`VectorSet.batch_query`."""
-        args = [self._vsim_args(q, await self._query_vector(q)) for q in queries]
+        texts = self._text_queries(queries)
+        embedded = await self.vectorizer.aembed_many(texts) if texts else []  # type: ignore[union-attr]
+        vectors = self._query_vectors(queries, embedded)
+        args = [self._vsim_args(q, v) for q, v in zip(queries, vectors)]
         client = await self._get_client()
         async with client.pipeline(transaction=False) as pipe:
             for command in args:
@@ -918,6 +948,16 @@ class AsyncVectorSet(BaseVectorSet):
         if self._client is not None:
             await self._client.aclose()
         self._client = None
+
+    def disconnect_sync(self) -> None:
+        """Close an owned client from synchronous code.
+
+        Does nothing if a loop is already running; use :meth:`disconnect`
+        there.
+        """
+        if self._client is None or not self._owns_redis_client:
+            return
+        sync_wrapper(self.disconnect)()
 
     async def __aenter__(self) -> "AsyncVectorSet":
         return self

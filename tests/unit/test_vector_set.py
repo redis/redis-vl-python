@@ -3,7 +3,7 @@ reply parsing. None of these touch Redis."""
 
 import datetime
 import json
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
@@ -168,6 +168,7 @@ def test_raw_strings_pass_through():
         Tag("t") == "both ' and \"",
         Tag("bad name") == "x",
         Tag("été") == "x",
+        Tag("a\n") == "x",
     ],
 )
 def test_untranslatable_filters_raise(expr):
@@ -431,3 +432,100 @@ def test_disconnect_closes_only_an_owned_client():
     client.close.assert_called_once()
     with pytest.raises(RedisVLError, match="closed"):
         owned.count()
+
+
+def test_huge_integers_are_written_exactly():
+    assert to_vector_set_filter(Num("x") > 10**30) == f"(.x > {10**30})"
+
+
+def test_attributes_already_parsed_by_a_redis_py_callback():
+    # redis-py's vset() installs a VGETATTR callback that returns a dict.
+    client = MagicMock()
+    pipe = client.pipeline.return_value.__enter__.return_value
+    pipe.execute.return_value = [1, {"g": "x"}]
+    assert _vs(redis_client=client).fetch("a") == {"id": "a", "attributes": {"g": "x"}}
+
+
+def test_fetch_reports_a_rejected_vemb_and_a_concurrent_removal():
+    client = MagicMock()
+    pipe = client.pipeline.return_value.__enter__.return_value
+    vs = _vs(redis_client=client)
+    pipe.execute.return_value = [1, None, Exception("NOPERM VEMB")]
+    with pytest.raises(RedisVLError, match="NOPERM"):
+        vs.fetch("a", with_vector=True)
+    pipe.execute.return_value = [1, None, None]
+    assert vs.fetch("a", with_vector=True) is None
+
+
+def test_from_existing_attaches_and_checks_the_vectorizer():
+    client = MagicMock()
+    client.execute_command.return_value = {
+        b"quant-type": b"int8",
+        b"vector-dim": 3,
+        b"projection-input-dim": 0,
+        b"hnsw-m": 16,
+    }
+    vs = VectorSet.from_existing(
+        "vs", redis_client=client, vectorizer=_FakeVectorizer()
+    )
+    assert vs.schema.dims == 3 and vs.vectorizer is not None
+
+    class Wrong(_FakeVectorizer):
+        dims = 4
+
+    with pytest.raises(ValueError, match="dims=3"):
+        VectorSet.from_existing("vs", redis_client=client, vectorizer=Wrong())
+
+
+def test_batch_query_embeds_text_queries_together():
+    client = MagicMock()
+    pipe = client.pipeline.return_value.__enter__.return_value
+    pipe.execute.return_value = [{b"a": [1.0, None]}] * 3
+    vectorizer = _FakeVectorizer()
+    vectorizer.embed_many = MagicMock(wraps=vectorizer.embed_many)
+    vs = _vs(redis_client=client, vectorizer=vectorizer)
+    vs.batch_query(
+        [
+            VectorSetQuery(text="ab"),
+            VectorSetQuery(vector=[0, 1, 0]),
+            VectorSetQuery(text="abc"),
+        ]
+    )
+    vectorizer.embed_many.assert_called_once_with(["ab", "abc"])
+    blobs = [c.args[3] for c in pipe.execute_command.call_args_list]
+    assert blobs == [
+        np.array(v, dtype="<f4").tobytes() for v in ([2, 0, 0], [0, 1, 0], [3, 0, 0])
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_vectorizer_embeds_records_and_text_queries():
+    client = MagicMock()
+    pipe = MagicMock()
+    pipe.execute = AsyncMock(return_value=[1, 1])
+    client.pipeline.return_value.__aenter__ = AsyncMock(return_value=pipe)
+    client.pipeline.return_value.__aexit__ = AsyncMock(return_value=False)
+    client.execute_command = AsyncMock(return_value={b"a": [1.0, None]})
+    vs = AsyncVectorSet(
+        VectorSetSchema(name="vs", dims=3),
+        redis_client=client,
+        vectorizer=_FakeVectorizer(),
+    )
+    await vs.load(
+        [{"id": "a", "text": "hey"}, {"id": "b", "vector": [0, 1, 0]}],
+        embed_field="text",
+    )
+    sent = pipe.execute_command.call_args_list[0].args
+    assert sent[3] == np.array([3, 0, 0], dtype="<f4").tobytes()
+    hits = await vs.query(VectorSetQuery(text="abcd"))
+    assert hits[0]["id"] == "a"
+    assert (
+        client.execute_command.call_args.args[3]
+        == np.array([4, 0, 0], dtype="<f4").tobytes()
+    )
+    pipe.execute = AsyncMock(return_value=[{b"a": [1.0, None]}])
+    await vs.batch_query([VectorSetQuery(text="ab")])
+    assert (
+        pipe.execute_command.call_args.args[3]
+        == np.array([2, 0, 0], dtype="<f4").tobytes()
+    )

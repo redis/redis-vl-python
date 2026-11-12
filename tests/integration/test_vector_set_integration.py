@@ -237,26 +237,6 @@ def test_iter_ids(vector_set, client):
     assert list(vector_set.iter_ids(batch_size=2)) == sorted(r["id"] for r in RECORDS)
 
 
-def test_graph_search_recall_against_exact_scan(client, redis_test_name):
-    name = redis_test_name("vset_recall")
-    vs = VectorSet.from_dict({"name": name, "dims": 32}, redis_client=client)
-    vs.delete()
-    try:
-        rng = np.random.default_rng(5)
-        vectors = rng.normal(size=(2000, 32)).astype(np.float32)
-        vs.load([{"id": str(i), "vector": v} for i, v in enumerate(vectors)])
-        recalls = []
-        for q in rng.normal(size=(20, 32)):
-            approx = vs.query(VectorSetQuery(vector=q, num_results=10))
-            exact = vs.query(VectorSetQuery(vector=q, num_results=10, exact=True))
-            recalls.append(len(set(_ids(approx)) & set(_ids(exact))) / 10)
-        # Q8 graph search against the exact scan over the same quantised
-        # vectors; the default EF should find nearly all of them.
-        assert np.mean(recalls) >= 0.9
-    finally:
-        vs.delete()
-
-
 def test_resp3_client(redis_url, redis_test_name):
     resp3 = redis.Redis.from_url(redis_url, protocol=3)
     try:

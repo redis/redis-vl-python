@@ -130,7 +130,7 @@ class VectorSetSchema(BaseModel):
         quant = _VINFO_QUANT_TYPES.get(str(info.get("quant-type")))
         if quant is None:
             raise ValueError(
-                f"Unrecognised quantization type {info.get('quant-type')!r} "
+                f"Unrecognised quantisation type {info.get('quant-type')!r} "
                 f"in VINFO for {name!r}"
             )
         vector_dim = int(info["vector-dim"])

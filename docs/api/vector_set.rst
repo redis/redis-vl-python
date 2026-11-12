@@ -22,7 +22,7 @@ Active-Active databases.
    * - :ref:`asyncvectorset_api`
      - Async version of VectorSet.
    * - :ref:`vectorsetschema_api`
-     - The key and write options (quantization, reduction, graph settings) of a vector set.
+     - The key and write options (quantisation, reduction, graph settings) of a vector set.
    * - :ref:`vectorsetquery_api`
      - A similarity query, with optional filter, against a vector set.
 
@@ -104,6 +104,9 @@ The translation, construct by construct:
    * - ``Tag("t") != "a"``, ``Text("t") != "a"``
      - ``not (.t == "a")``
      - Excludes elements without ``t``
+   * - Boolean attributes
+     - ``Num("in_stock") == 1``
+     - The server stores ``true`` and ``false`` as 1 and 0, so ``Tag(...) == "true"`` matches nothing
    * - ``&``, ``|``
      - ``and``, ``or``
      - An element missing any attribute in the expression never matches
