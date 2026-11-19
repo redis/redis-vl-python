@@ -164,6 +164,12 @@ docs = [
 ]
 
 [tool.uv]
+# Supply-chain safeguard: uv ignores any release uploaded in the last 7 days,
+# so a compromised release is usually caught and yanked before it can reach
+# uv.lock or CI's `uv pip install` steps. To take a newer release on purpose
+# (say, an urgent security fix), override it for that one package with
+# `exclude-newer-package`.
+exclude-newer = "7 days"
 default-groups = [
     "dev",
     "docs",
