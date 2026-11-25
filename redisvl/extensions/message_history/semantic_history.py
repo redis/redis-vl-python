@@ -24,9 +24,10 @@ from redisvl.query import CountQuery, FilterQuery, RangeQuery
 from redisvl.query.filter import Tag
 from redisvl.utils.log import get_logger
 from redisvl.utils.utils import (
+    MAX_COSINE_DISTANCE,
     deprecated_argument,
     serialize,
-    validate_cosine_distance_threshold,
+    validate_distance_threshold,
     validate_vector_dims,
 )
 from redisvl.utils.vectorize import BaseVectorizer, HFTextVectorizer
@@ -101,7 +102,9 @@ class SemanticMessageHistory(BaseMessageHistory):
         if not create_index and overwrite:
             raise ValueError(CREATE_INDEX_OVERWRITE_CONFLICT)
         # Refuse a bad threshold before loading the default vectorizer.
-        validate_cosine_distance_threshold(distance_threshold)
+        validate_distance_threshold(
+            distance_threshold, max_distance=MAX_COSINE_DISTANCE
+        )
 
         super().__init__(name, session_tag)
 
@@ -300,7 +303,9 @@ class SemanticMessageHistory(BaseMessageHistory):
         if distance_threshold is None:
             distance_threshold = self._distance_threshold
         else:
-            distance_threshold = validate_cosine_distance_threshold(distance_threshold)
+            distance_threshold = validate_distance_threshold(
+                distance_threshold, max_distance=MAX_COSINE_DISTANCE
+            )
 
         if top_k == 0:
             return []
@@ -456,7 +461,9 @@ class SemanticMessageHistory(BaseMessageHistory):
             ValueError: If the threshold is not between 0 and 2 (Redis COSINE
                 distance), or is NaN.
         """
-        self._distance_threshold = validate_cosine_distance_threshold(threshold)
+        self._distance_threshold = validate_distance_threshold(
+            threshold, max_distance=MAX_COSINE_DISTANCE
+        )
 
     def store(self, prompt: str, response: str, session_tag: str | None = None) -> None:
         """Insert a prompt:response pair into the message history. A timestamp

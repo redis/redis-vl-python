@@ -28,10 +28,11 @@ from redisvl.query.filter import FilterExpression
 from redisvl.redis.utils import hashify
 from redisvl.utils.log import get_logger
 from redisvl.utils.utils import (
+    MAX_COSINE_DISTANCE,
     current_timestamp,
     deprecated_argument,
     serialize,
-    validate_cosine_distance_threshold,
+    validate_distance_threshold,
     validate_vector_dims,
 )
 from redisvl.utils.vectorize.base import BaseVectorizer
@@ -140,7 +141,9 @@ class SemanticCache(BaseLLMCache):
         if not create_index and overwrite:
             raise ValueError(CREATE_INDEX_OVERWRITE_CONFLICT)
         # Refuse a bad threshold before loading the default vectorizer.
-        validate_cosine_distance_threshold(distance_threshold)
+        validate_distance_threshold(
+            distance_threshold, max_distance=MAX_COSINE_DISTANCE
+        )
 
         # Call parent class with all shared parameters
         super().__init__(
@@ -317,8 +320,8 @@ class SemanticCache(BaseLLMCache):
             ValueError: If the threshold is not between 0 and 2 (Redis COSINE
                 distance), or is NaN.
         """
-        self._distance_threshold = validate_cosine_distance_threshold(
-            distance_threshold
+        self._distance_threshold = validate_distance_threshold(
+            distance_threshold, max_distance=MAX_COSINE_DISTANCE
         )
 
     def delete(self) -> None:
@@ -511,7 +514,9 @@ class SemanticCache(BaseLLMCache):
         if distance_threshold is None:
             distance_threshold = self._distance_threshold
         else:
-            distance_threshold = validate_cosine_distance_threshold(distance_threshold)
+            distance_threshold = validate_distance_threshold(
+                distance_threshold, max_distance=MAX_COSINE_DISTANCE
+            )
 
         # Vectorize prompt if not provided
         if vector is None and prompt is not None:
@@ -610,7 +615,9 @@ class SemanticCache(BaseLLMCache):
         if distance_threshold is None:
             distance_threshold = self._distance_threshold
         else:
-            distance_threshold = validate_cosine_distance_threshold(distance_threshold)
+            distance_threshold = validate_distance_threshold(
+                distance_threshold, max_distance=MAX_COSINE_DISTANCE
+            )
 
         # Vectorize prompt if not provided
         if vector is None and prompt is not None:
