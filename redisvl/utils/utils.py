@@ -299,6 +299,16 @@ def norm_l2_distance(value: float) -> float:
     return 1 / (1 + value)
 
 
+def denorm_l2_distance(value: float) -> float:
+    """
+    Denormalize a similarity score between 0 and 1 to an L2 distance, the
+    inverse of norm_l2_distance. A score of 0 matches every distance.
+    """
+    if value <= 0:
+        return sys.float_info.max
+    return max(1 / value - 1, 0)
+
+
 # Redis glob specials (https://redis.io/docs/latest/commands/keys/). ``]``, ``^``
 # and ``-`` are absent deliberately: they only bite inside a ``[...]`` class,
 # which can never open once ``[`` is escaped.

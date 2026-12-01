@@ -30,7 +30,7 @@ from redis.cluster import RedisCluster
 from redis.exceptions import RedisClusterException
 
 from redisvl.query.hybrid import HybridQuery
-from redisvl.query.query import VectorQuery
+from redisvl.query.query import VectorQuery, VectorRangeQuery
 from redisvl.query.sql import SQLQuery
 from redisvl.redis.utils import (
     _keys_share_hash_tag,
@@ -421,6 +421,20 @@ def _has_missing_field_payload(
     ):
         return query.DISTANCE_ID not in doc_dict
     return False
+
+
+def _resolve_vector_range_threshold(query: Any, schema: IndexSchema) -> None:
+    """Convert a normalized VectorRangeQuery threshold with the vector field's
+    distance metric, the same metric process_results normalizes scores with."""
+    if not isinstance(query, VectorRangeQuery):
+        return
+    if query._normalized_distance_threshold is None:
+        return
+    field = schema.fields.get(query._vector_field_name)
+    metric = getattr(getattr(field, "attrs", None), "distance_metric", None)
+    if metric is None:
+        return
+    query._resolve_distance_threshold(str(getattr(metric, "value", metric)))
 
 
 def process_results(
@@ -2229,6 +2243,8 @@ class SearchIndex(BaseSearchIndex):
         self, queries: Sequence[BaseQuery], batch_size: int = 10
     ) -> list[list[dict[str, Any]]]:
         """Execute a batch of queries and process results."""
+        for query in queries:
+            _resolve_vector_range_threshold(query, self.schema)
         results = self.batch_search(
             [(query.query, query.params) for query in queries], batch_size=batch_size
         )
@@ -2247,6 +2263,7 @@ class SearchIndex(BaseSearchIndex):
             self._validate_query(query)
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
+        _resolve_vector_range_threshold(query, self.schema)
         results = self.search(query.query, query_params=query.params)
         return process_results(results, query=query, schema=self.schema)
 
@@ -3579,6 +3596,8 @@ class AsyncSearchIndex(BaseSearchIndex):
         self, queries: list[BaseQuery], batch_size: int = 10
     ) -> list[list[dict[str, Any]]]:
         """Asynchronously execute a batch of queries and process results."""
+        for query in queries:
+            _resolve_vector_range_threshold(query, self.schema)
         results = await self.batch_search(
             [(query.query, query.params) for query in queries], batch_size=batch_size
         )
@@ -3602,6 +3621,7 @@ class AsyncSearchIndex(BaseSearchIndex):
             self._validate_query(query)
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
+        _resolve_vector_range_threshold(query, self.schema)
         results = await self.search(query.query, query_params=query.params)
         return process_results(results, query=query, schema=self.schema)
 

@@ -7,7 +7,7 @@ from redisvl.query.filter import FilterExpression, intersect_with_filter, render
 from redisvl.redis.utils import array_to_buffer
 from redisvl.utils.full_text_query_helper import FullTextQueryHelper
 from redisvl.utils.log import get_logger
-from redisvl.utils.utils import denorm_cosine_distance
+from redisvl.utils.utils import denorm_cosine_distance, denorm_l2_distance
 
 logger = get_logger(__name__)
 
@@ -934,6 +934,9 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
         self._dtype = dtype
         self._num_results = num_results
         self._distance_threshold: float = 0.2  # Initialize with default
+        # The 0-1 threshold the caller set when normalize_vector_distance is on.
+        # The index converts it with the vector field's metric before searching.
+        self._normalized_distance_threshold: float | None = None
         self._epsilon: float | None = None
         self._search_window_size: int | None = None
         self._use_search_history: str | None = None
@@ -1004,8 +1007,13 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
                     "distance_threshold must be between 0 and 1 when normalize_vector_distance is set to True"
                 )
 
-            # User sets normalized value 0-1 denormalize for use in DB
+            # User sets normalized value 0-1. Keep it so the index can convert it
+            # with the field's metric (see _resolve_distance_threshold), and
+            # default to the cosine conversion until the metric is known.
+            self._normalized_distance_threshold = distance_threshold
             distance_threshold = denorm_cosine_distance(distance_threshold)
+        else:
+            self._normalized_distance_threshold = None
         self._distance_threshold = distance_threshold
 
         # Invalidate the query string
@@ -1165,6 +1173,29 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
         return intersect_with_filter(
             f"{base_query}{attr_section}", self._filter_expression
         )
+
+    def _resolve_distance_threshold(self, distance_metric: str) -> None:
+        """Convert a normalized distance threshold to a raw distance for the
+        vector field's metric.
+
+        Results are normalized with the field's metric (``1 / (1 + d)`` for L2,
+        ``(2 - d) / 2`` for cosine), so the threshold has to be converted back
+        with the same metric for the range and the returned scores to agree.
+        Inner product is not normalized, so it keeps the cosine conversion.
+
+        Args:
+            distance_metric (str): The vector field's distance metric.
+        """
+        if self._normalized_distance_threshold is None:
+            return
+        if distance_metric.upper() == "L2":
+            self._distance_threshold = denorm_l2_distance(
+                self._normalized_distance_threshold
+            )
+        else:
+            self._distance_threshold = denorm_cosine_distance(
+                self._normalized_distance_threshold
+            )
 
     @property
     def distance_threshold(self) -> float:
