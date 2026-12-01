@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import itertools
 import time
@@ -474,10 +475,29 @@ async def async_cluster_search(
         return res
 
     duration = (time.monotonic() - st) * 1000.0
-    parsed = client._parse_results(
-        SEARCH_CMD, res, query=built_query, duration=duration
+    # Parsing the reply is CPU-bound: keep it off the event loop.
+    return await asyncio.to_thread(
+        _parse_search_result, client, SEARCH_CMD, res, built_query, duration
     )
-    return to_search_result(client, parsed, built_query, duration)
+
+
+def _parse_search_result(
+    client: AsyncSearch, command: str, response: Any, query: Query, duration: float
+) -> Result:
+    """Parse an ``FT.SEARCH`` reply into a :class:`~redis.commands.search.result.Result`.
+
+    Args:
+        client: The async search client that issued the command.
+        command: The command name, used by redis-py to parse the reply.
+        response: The raw reply returned by ``execute_command``.
+        query: The built query, used to interpret the reply fields.
+        duration: Elapsed time of the command, attached to the result.
+
+    Returns:
+        The parsed search result.
+    """
+    parsed = client._parse_results(command, response, query=query, duration=duration)
+    return to_search_result(client, parsed, query, duration)
 
 
 def _extract_hash_tag(key: str) -> str:

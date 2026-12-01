@@ -34,6 +34,7 @@ from redisvl.query.query import VectorQuery
 from redisvl.query.sql import SQLQuery
 from redisvl.redis.utils import (
     _keys_share_hash_tag,
+    _parse_search_result,
     async_cluster_create_index,
     async_cluster_search,
     cluster_create_index,
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
     from redis.commands.search.result import Result
     from redisvl.query.query import BaseQuery
 
-from redis.client import NEVER_DECODE
+from redis.client import NEVER_DECODE, Pipeline
 from redis.commands.search.aggregation import AggregateRequest
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
@@ -111,6 +112,28 @@ def _parse_batch_search_result(
         "FT.SEARCH", result, query=query, duration=duration
     )
     return to_search_result(search, parsed_result, query, duration)
+
+
+def _parse_batch_search_results(
+    search: Any, items: list[tuple[Any, Any]], duration: float
+) -> list[Result]:
+    """Parse a whole pipelined batch of FT.SEARCH replies.
+
+    Kept as a module-level function so the batch can be parsed in one worker
+    thread by ``AsyncSearchIndex.batch_search``.
+
+    Args:
+        search: The redis-py search client that issued the batch.
+        items: ``(built_query, raw_reply)`` pairs, in query order.
+        duration: Elapsed time of the pipeline, attached to every result.
+
+    Returns:
+        One parsed :class:`~redis.commands.search.result.Result` per query.
+    """
+    return [
+        _parse_batch_search_result(search, raw_reply, built_query, duration)
+        for built_query, raw_reply in items
+    ]
 
 
 _HYBRID_SEARCH_ERROR_MESSAGE = "Hybrid search is not available in this version of redis-py. Please upgrade to redis-py >= 7.1.0."
@@ -546,6 +569,28 @@ def process_results(
         (doc for doc in processed if doc is not _SKIP_DOC),
         dropped_count=len(skipped_ids),
     )
+
+
+def _process_batch_results(
+    queries: list["BaseQuery"], results: list[Any], schema: IndexSchema
+) -> list[list[dict[str, Any]]]:
+    """Parse a batch of search results, one parsed list per input query.
+
+    Kept as a module-level function so the whole batch can be parsed in a single
+    worker thread by :meth:`AsyncSearchIndex.batch_query`.
+
+    Args:
+        queries: The queries that produced ``results``, in the same order.
+        results: The raw search results, one entry per query.
+        schema: The index schema, used to determine storage type and field metadata.
+
+    Returns:
+        A list of parsed document lists, one per input query.
+    """
+    return [
+        process_results(result, query=query, schema=schema)
+        for query, result in zip(queries, results)
+    ]
 
 
 def process_aggregate_results(
@@ -3376,7 +3421,9 @@ class AsyncSearchIndex(BaseSearchIndex):
             aggregation_query,
             query_params=aggregation_query.params,  # type: ignore[attr-defined]
         )
-        return process_aggregate_results(
+        # Parsing is CPU-bound: keep it off the event loop.
+        return await asyncio.to_thread(
+            process_aggregate_results,
             results,
             query=aggregation_query,
             storage_type=self.schema.index.storage_type,
@@ -3475,13 +3522,15 @@ class AsyncSearchIndex(BaseSearchIndex):
                 # for all queries in the batch as the duration for each query
                 duration = (time.time() - st) * 1000.0
 
-                for j, query_results in enumerate(results):
-                    _built_query = batch_built_queries[j]
-                    parsed_result = _parse_batch_search_result(
-                        search, query_results, _built_query, duration
+                # Parse the whole batch off the event loop.
+                all_results.extend(
+                    await asyncio.to_thread(
+                        _parse_batch_search_results,
+                        search,
+                        list(zip(batch_built_queries, results)),
+                        duration,
                     )
-                    # Return a parsed Result object for each query
-                    all_results.append(parsed_result)
+                )
         return all_results
 
     async def search(
@@ -3508,13 +3557,19 @@ class AsyncSearchIndex(BaseSearchIndex):
             if isinstance(client, AsyncRedisCluster):
                 # Use special cluster search for AsyncRedisCluster
                 return await async_cluster_search(search, query, query_params)  # type: ignore
+            # redis-py's async search() parses on the loop, so parse it here.
+            args, built_query = search._mk_query_args(query, query_params=query_params)  # type: ignore
+            options = {}
+            if get_protocol_version(client) not in ["3", 3]:
+                options[NEVER_DECODE] = True
             st = time.monotonic()
-            results = await search.search(query, query_params)  # type: ignore
+            res = await search.execute_command("FT.SEARCH", *args, **options)  # type: ignore
+            if isinstance(res, Pipeline):
+                return cast(Any, res)
             duration = (time.monotonic() - st) * 1000.0
-            if isinstance(results, dict):  # RESP3 clients get a dict back
-                _, built_query = search._mk_query_args(query, query_params)
-                results = to_search_result(search, results, built_query, duration)
-            return results
+            return await asyncio.to_thread(
+                _parse_search_result, search, "FT.SEARCH", res, built_query, duration
+            )
         except redis.exceptions.RedisError as e:
             if "CROSSSLOT" in str(e):
                 raise RedisSearchError(
@@ -3572,7 +3627,8 @@ class AsyncSearchIndex(BaseSearchIndex):
             params_substitution=query.params,  # type: ignore[arg-type]
             **kwargs,
         )  # type: ignore
-        normalized = to_hybrid_result(results, query)
+        # Parsing is CPU-bound: keep it off the event loop.
+        normalized = await asyncio.to_thread(to_hybrid_result, results, query)
         return _convert_and_drop_empty_rows(normalized.results, "hybrid")  # type: ignore[union-attr]
 
     async def batch_query(
@@ -3582,19 +3638,11 @@ class AsyncSearchIndex(BaseSearchIndex):
         results = await self.batch_search(
             [(query.query, query.params) for query in queries], batch_size=batch_size
         )
-        all_parsed = []
-        for query, batch_results in zip(queries, results):
-            parsed = process_results(
-                batch_results,
-                query=query,
-                schema=self.schema,
-            )
-            # Create separate lists of parsed results for each query
-            # passed in to the batch_search method, so that callers can
-            # access the results for each query individually
-            all_parsed.append(parsed)
-
-        return all_parsed
+        # Parsing is CPU-bound: keep it off the event loop. Each parsed list is
+        # kept separate per input query so callers can access results per query.
+        return await asyncio.to_thread(
+            _process_batch_results, queries, results, self.schema
+        )
 
     async def _query(self, query: BaseQuery) -> list[dict[str, Any]]:
         """Asynchronously execute a query and process results."""
@@ -3603,7 +3651,10 @@ class AsyncSearchIndex(BaseSearchIndex):
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
         results = await self.search(query.query, query_params=query.params)
-        return process_results(results, query=query, schema=self.schema)
+        # Parsing is CPU-bound: keep it off the event loop.
+        return await asyncio.to_thread(
+            process_results, results, query=query, schema=self.schema
+        )
 
     async def _sql_query(self, sql_query: SQLQuery) -> list[dict[str, Any]]:
         """Asynchronously execute a SQL query and return results.

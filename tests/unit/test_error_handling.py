@@ -356,7 +356,11 @@ class TestAsyncErrorHandling:
         crossslot_error = redis.exceptions.ResponseError(
             "CROSSSLOT Keys in request don't hash to the same slot"
         )
-        mock_client.ft.return_value.search.side_effect = crossslot_error
+        # The reply is parsed off the event loop, so the search client is driven
+        # through _mk_query_args + execute_command instead of search().
+        search_client = mock_client.ft.return_value
+        search_client._mk_query_args.return_value = ([], "test query")
+        search_client.execute_command = AsyncMock(side_effect=crossslot_error)
 
         index = AsyncSearchIndex(schema=schema, redis_client=mock_client)
 
