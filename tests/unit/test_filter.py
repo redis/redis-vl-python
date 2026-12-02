@@ -640,6 +640,13 @@ def test_filters_combination():
     assert str(tf1 | tf1) == NO_MATCH
     # Only the bare clause is dropped; an AND that holds it is kept.
     assert NO_MATCH in str((tf2 & tf1) | (Tag("other") == "x"))
+    # An AND of two empty lists is itself the clause, so an OR drops it too.
+    assert str(tf1 & (Tag("tag_field") == [])) == NO_MATCH
+    assert str(tf2 | (tf1 & (Tag("tag_field") == []))) == str(tf2)
+    # A contradiction needs the same field on both sides; otherwise it can
+    # match documents and must stay in the OR.
+    lookalike = FilterExpression("(@a:{redisvl_no_match} -@b:{redisvl_no_match})")
+    assert str(lookalike | tf2) == f"({lookalike} | {tf2})"
 
     # Nesting does not lose it.
     other = Tag("other") == "x"

@@ -430,6 +430,7 @@ def test_empty_tag_list_combined_across_dialects(tenant_groups_index, dialect):
 
     assert tenants(acme | empty) == ["acme"]
     assert tenants(empty | acme) == ["acme"]
+    assert tenants(acme | (empty & (Tag("groups") == []))) == ["acme"]
     assert tenants(acme & empty) == []
     assert tenants(empty & acme) == []
 

@@ -982,6 +982,10 @@ class FilterExpression:
                 return _left
             if _matches_nothing(_left):
                 return _right
+        elif _matches_nothing(_left) and _matches_nothing(_right):
+            # Nothing and nothing is nothing. Reducing it to one clause lets an
+            # enclosing `|` drop it too, so `x | ([] & [])` renders `x`.
+            return _left
         return f"({_left}{operator_str}{_right})"
 
     def __str__(self) -> str:
