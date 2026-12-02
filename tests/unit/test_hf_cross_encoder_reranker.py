@@ -16,20 +16,20 @@ def reranker():
     return reranker
 
 
-def test_dict_docs_without_content_are_ranked(reranker):
-    docs = [{"text": "a"}, {"text": "a longer one"}]
+@pytest.mark.parametrize(
+    "docs",
+    [[{"text": "a"}, {"text": "b"}], [{"content": "a"}, {"text": "b"}]],
+    ids=["no-content", "mixed"],
+)
+def test_dict_docs_without_content_raise(reranker, docs):
+    with pytest.raises(ValueError, match='"content"'):
+        reranker.rank("query", docs)
+
+
+def test_dict_docs_are_scored_on_content(reranker):
+    docs = [{"content": "a", "id": "1"}, {"content": "a longer one", "id": "2"}]
 
     reranked, scores = reranker.rank("query", docs)
 
     assert reranked == [docs[1], docs[0]]
-    assert scores == [float(len(str(docs[1]))), float(len(str(docs[0])))]
-
-
-def test_mixed_dict_docs_keep_every_doc(reranker):
-    docs = [{"content": "a"}, {"text": "a longer one"}]
-
-    reranked, scores = reranker.rank("query", docs)
-
-    assert reranked == [docs[1], docs[0]]
-    # A doc with "content" is still scored on that field only.
-    assert scores == [float(len(str(docs[1]))), 1.0]
+    assert scores == [12.0, 1.0]

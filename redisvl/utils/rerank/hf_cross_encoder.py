@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, cast
 
 from pydantic import PrivateAttr
 
@@ -82,8 +82,11 @@ class HFCrossEncoderReranker(BaseReranker):
         Parameters:
             query (str): The user's search query.
             docs (Union[List[Dict[str, Any]], List[str]]): The list of documents to be ranked,
-                either as dictionaries or strings. A dictionary is scored on its
-                "content" value, or on its string form if it has no "content" key.
+                either as dictionaries or strings. Dictionaries are ranked on their
+                "content" value.
+
+        Raises:
+            ValueError: If a dictionary document has no "content" key.
 
         Returns:
             Union[Tuple[List[Dict[str, Any]], List[float]], List[Dict[str, Any]]]:
@@ -105,8 +108,12 @@ class HFCrossEncoderReranker(BaseReranker):
             return [] if not return_score else ([], [])
 
         if all(isinstance(doc, dict) for doc in docs):
-            doc_subset = [doc for doc in docs if isinstance(doc, dict)]
-            texts = [str(doc.get("content", doc)) for doc in doc_subset]
+            doc_subset = cast(list[dict[str, Any]], docs)
+            if any("content" not in doc for doc in doc_subset):
+                raise ValueError(
+                    'Every dictionary document must have a "content" key to rank on.'
+                )
+            texts = [str(doc["content"]) for doc in doc_subset]
         else:
             texts = [str(doc) for doc in docs]
             doc_subset = [{"content": doc} for doc in docs]
@@ -134,7 +141,11 @@ class HFCrossEncoderReranker(BaseReranker):
         Parameters:
             query (str): The user's search query.
             docs (Union[List[Dict[str, Any]], List[str]]): The list of documents to be ranked,
-                either as dictionaries or strings.
+                either as dictionaries or strings. Dictionaries are ranked on their
+                "content" value.
+
+        Raises:
+            ValueError: If a dictionary document has no "content" key.
 
         Returns:
             Union[Tuple[List[Dict[str, Any]], List[float]], List[Dict[str, Any]]]:
