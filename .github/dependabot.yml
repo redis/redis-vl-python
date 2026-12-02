@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # Keeps the commit-SHA pins in the workflows and the composite action
+  # current. "/" covers .github/workflows; composite actions need their own
+  # directory listed.
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: weekly
+    # Wait a week after a release before proposing it, so a compromised or
+    # broken release has time to be noticed and pulled.
+    cooldown:
+      default-days: 7
+    # auto:dependencies has releaseType none, so these PRs never bump the
+    # package version.
+    labels:
+      - auto:dependencies
+    groups:
+      github-actions:
+        patterns:
+          - "*"
