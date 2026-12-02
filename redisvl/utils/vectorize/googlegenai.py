@@ -1,4 +1,3 @@
-import asyncio
 import functools
 import os
 from typing import TYPE_CHECKING, Any
@@ -35,7 +34,6 @@ def _transient_transport_errors() -> tuple[type[BaseException], ...]:
         httpx.NetworkError,
         httpx.RemoteProtocolError,  # server closed the connection mid-request
         TransportError,  # network failure while refreshing Vertex credentials
-        asyncio.TimeoutError,  # a distinct class from TimeoutError before 3.11
         TimeoutError,
         ConnectionError,
     ]
