@@ -101,7 +101,9 @@ runs:
 
     - name: Pull Redis image
       shell: bash
-      run: .github/scripts/pull_redis_image.sh
+      # From the action's own directory: in the fork-PR workflow the
+      # workspace is the fork's checkout, which may predate the script.
+      run: '"$GITHUB_ACTION_PATH/pull_redis_image.sh"'
 
     - name: Run full test suite
       shell: bash

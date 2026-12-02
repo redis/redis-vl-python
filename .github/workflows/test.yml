@@ -203,7 +203,7 @@ jobs:
           key: ${{ steps.uv-cache.outputs.cache-primary-key }}
 
       - name: Pull Redis image
-        run: .github/scripts/pull_redis_image.sh
+        run: .github/actions/run-service-tests/pull_redis_image.sh
 
       - name: Run tests
         env:
