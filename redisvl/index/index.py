@@ -40,9 +40,12 @@ from redisvl.redis.utils import (
     cluster_search,
     convert_bytes,
     make_dict,
+    to_aggregate_result,
+    to_hybrid_result,
+    to_search_result,
 )
 from redisvl.types import AsyncRedisClient, SyncRedisClient, SyncRedisCluster
-from redisvl.utils.utils import deprecated_argument, sync_wrapper
+from redisvl.utils.utils import LoopLocal, deprecated_argument, sync_wrapper
 
 if TYPE_CHECKING:
     from redis.commands.search.aggregation import AggregateResult
@@ -51,8 +54,9 @@ if TYPE_CHECKING:
     from redisvl.query.query import BaseQuery
 
 from redis.client import NEVER_DECODE
-from redis.commands.search.aggregation import AggregateRequest, Cursor
+from redis.commands.search.aggregation import AggregateRequest
 from redis.commands.search.index_definition import IndexDefinition
+from redis.commands.search.query import Query
 
 # Need Result outside TYPE_CHECKING for cast
 from redis.commands.search.result import Result
@@ -106,30 +110,7 @@ def _parse_batch_search_result(
     parsed_result = search._parse_results(  # type: ignore
         "FT.SEARCH", result, query=query, duration=duration
     )
-    if not isinstance(parsed_result, dict):
-        return parsed_result
-
-    resp3_parser = getattr(search, "_parse_search_resp3", None)
-    if resp3_parser is not None:
-        return resp3_parser(parsed_result, query=query, duration=duration)
-
-    # redis-py before 8.0 has no _parse_search_resp3 and returns the raw RESP3
-    # map from _parse_results. Convert it to the RESP2 shape expected by its
-    # private _parse_search callback.
-    def value(mapping: dict[Any, Any], key: str, default: Any = None) -> Any:
-        return mapping.get(key, mapping.get(key.encode(), default))
-
-    response: list[Any] = [value(parsed_result, "total_results", 0)]
-    for document in value(parsed_result, "results", []):
-        response.append(value(document, "id", ""))
-        if query._with_scores:
-            response.append(value(document, "score", 0))
-        if query._with_payloads:
-            response.append(value(document, "payload"))
-        if not query._no_content:
-            fields = value(document, "extra_attributes", {})
-            response.append([item for pair in fields.items() for item in pair])
-    return search._parse_search(response, query=query, duration=duration)
+    return to_search_result(search, parsed_result, query, duration)
 
 
 REQUIRED_MODULES_FOR_INTROSPECTION = [
@@ -447,8 +428,11 @@ def process_results(
 
     This function processes results from Redis, handling different storage
     types and query types. For JSON storage with empty return fields, it
-    unpacks the JSON object while retaining the document ID. The 'payload'
-    field is also removed from all resulting documents for consistency.
+    unpacks the JSON object. In every case a result's ``id`` is the record's
+    full Redis key; a JSON document's own ``id`` field is dropped from the
+    unpacked result, as redis-py already does for a hash field named ``id``.
+    The 'payload' field is also removed from all resulting documents for
+    consistency.
 
     Where it can be detected, a matched document whose field payload came back
     missing is silently dropped (and logged at WARNING level). On Redis 8.8+ the
@@ -522,6 +506,11 @@ def process_results(
             if isinstance(json_data, str):
                 json_data = json.loads(json_data)
             if isinstance(json_data, dict):
+                # The Redis key always wins as "id", matching hash results
+                # (redis-py drops a hash field literally named "id") and every
+                # query that sets return_fields. A document's own "id" field
+                # is dropped rather than shadowing the key.
+                json_data.pop("id", None)
                 return {"id": doc_dict.get("id"), **json_data}
             raise ValueError(f"Unable to parse json data from Redis {json_data}")
 
@@ -1063,6 +1052,40 @@ class SearchIndex(BaseSearchIndex):
         if self.__redis_client:
             self.__redis_client.close()
         self.__redis_client = None
+
+    def _to_async(self) -> "AsyncSearchIndex":
+        """Build an AsyncSearchIndex over the same Redis index.
+
+        An index that manages its own connection builds the copy from the
+        same address, its URL or the ``REDIS_URL`` environment variable, so
+        URL-only setups such as Sentinel keep working. Otherwise the sync
+        client is converted with ``RedisConnectionFactory.sync_to_async_redis``.
+        Either way the new index owns a fresh client and shares this index's
+        schema object; the caller must ``disconnect()`` it.
+
+        Raises:
+            ValueError: If the client cannot be converted (see
+                ``sync_to_async_redis``).
+        """
+        if self._owns_redis_client and (
+            self._redis_url or not self._client_was_injected
+        ):
+            return AsyncSearchIndex(
+                schema=self.schema,
+                redis_url=self._redis_url,
+                connection_kwargs=self._connection_kwargs or None,
+                validate_on_load=self._validate_on_load,
+                lib_name=self._lib_name,
+            )
+        return AsyncSearchIndex(
+            schema=self.schema,
+            redis_client=RedisConnectionFactory.sync_to_async_redis(
+                self._redis_client  # type: ignore[arg-type]
+            ),
+            owns_client=True,
+            validate_on_load=self._validate_on_load,
+            lib_name=self._lib_name,
+        )
 
     @classmethod
     def from_existing(
@@ -1829,18 +1852,22 @@ class SearchIndex(BaseSearchIndex):
         cid = 0
         seen: set[str] = set()
         try:
-            result = ft.aggregate(request)
+            result = to_aggregate_result(ft.aggregate(request), request)
             while True:
                 # Capture the cursor id BEFORE parsing rows, so the finally
                 # block can release the cursor even if row parsing raises.
                 # A cursor id of 0 signals the server has released the cursor.
                 cid = result.cursor.cid if result.cursor else 0
-                keys = _dedupe_keys((_agg_row_to_key(row) for row in result.rows), seen)
+                # Expired matched documents produce an empty row with no __key.
+                keys = _dedupe_keys(
+                    (_agg_row_to_key(row) for row in result.rows if row), seen
+                )
                 if keys:
                     yield keys
-                if not cid:
+                if not cid or result.cursor is None:
                     break
-                result = ft.aggregate(Cursor(cid))
+                cursor = result.cursor
+                result = to_aggregate_result(ft.aggregate(cursor), cursor)
         except redis.exceptions.RedisError as e:
             raise RedisSearchError(
                 f"Error while iterating documents by filter: {str(e)}"
@@ -2010,10 +2037,12 @@ class SearchIndex(BaseSearchIndex):
         Returns:
             Result: Raw Redis aggregation results.
         """
+        request = args[0] if args else kwargs.get("query")
         try:
-            return self._redis_client.ft(self.schema.index.name).aggregate(
+            raw = self._redis_client.ft(self.schema.index.name).aggregate(
                 *args, **kwargs
             )
+            return to_aggregate_result(raw, request)
         except redis.exceptions.RedisError as e:
             if "CROSSSLOT" in str(e):
                 raise RedisSearchError(
@@ -2091,28 +2120,36 @@ class SearchIndex(BaseSearchIndex):
                     all_results.append(parsed_result)
         return all_results
 
-    def search(self, *args, **kwargs) -> "Result":
+    def search(
+        self, query: str | Query, query_params: dict[str, Any] | None = None
+    ) -> "Result":
         """Perform a search against the index.
 
         Wrapper around the search API that adds the index name
-        to the query and passes along the rest of the arguments
-        to the redis-py ft().search() method.
+        to the query and passes the query and its parameters to
+        redis-py's ``ft().search()``.
+
+        Args:
+            query (str | Query): The query string or redis-py ``Query`` to run.
+            query_params (dict[str, Any] | None): Values for the parameters
+                the query refers to, such as a query vector. Defaults to None.
 
         Returns:
-            Result: Raw Redis search results.
+            Result: The search results as a redis-py ``Result``, on every
+            protocol.
         """
         try:
+            search = self._redis_client.ft(self.schema.index.name)
             if isinstance(self._redis_client, RedisCluster):
                 # Use special cluster search for RedisCluster
-                return cluster_search(
-                    self._redis_client.ft(self.schema.index.name),
-                    *args,
-                    **kwargs,  # type: ignore
-                )
-            else:
-                return self._redis_client.ft(self.schema.index.name).search(
-                    *args, **kwargs
-                )  # type: ignore
+                return cluster_search(search, query, query_params)  # type: ignore
+            st = time.monotonic()
+            results = search.search(query, query_params)  # type: ignore
+            duration = (time.monotonic() - st) * 1000.0
+            if isinstance(results, dict):  # RESP3 clients get a dict back
+                _, built_query = search._mk_query_args(query, query_params)
+                results = to_search_result(search, results, built_query, duration)
+            return results
         except redis.exceptions.RedisError as e:
             if "CROSSSLOT" in str(e):
                 raise RedisSearchError(
@@ -2168,7 +2205,8 @@ class SearchIndex(BaseSearchIndex):
             params_substitution=query.params,  # type: ignore[arg-type]
             **kwargs,
         )  # type: ignore
-        return _convert_and_drop_empty_rows(results.results, "hybrid")  # type: ignore[union-attr]
+        normalized = to_hybrid_result(results, query)
+        return _convert_and_drop_empty_rows(normalized.results, "hybrid")  # type: ignore[union-attr]
 
     def batch_query(
         self, queries: Sequence[BaseQuery], batch_size: int = 10
@@ -2320,6 +2358,13 @@ class SearchIndex(BaseSearchIndex):
         Returns:
             List[str]: The list of indices in the database.
         """
+        if isinstance(self._redis_client, SyncRedisCluster):
+            # redis-py 7+ cannot route a keyless FT._LIST on a cluster, and a
+            # replica may lag behind, so ask the default node, as in _info().
+            node = self._redis_client.get_default_node()
+            return convert_bytes(
+                self._redis_client.execute_command("FT._LIST", target_nodes=node)
+            )
         return convert_bytes(self._redis_client.execute_command("FT._LIST"))
 
     def exists(self) -> bool:
@@ -2350,11 +2395,14 @@ class SearchIndex(BaseSearchIndex):
         """Run FT.INFO to fetch information about the index."""
         try:
             if isinstance(redis_client, SyncRedisCluster):
-                node = redis_client.get_random_node()
+                # Ask the node FT.CREATE and FT.DROPINDEX go to. A replica
+                # learns of a new index only once replication catches up.
+                node = redis_client.get_default_node()
                 values = redis_client.execute_command(
                     "FT.INFO", name, target_nodes=node
                 )
-                info = make_dict(values)
+                # A raw reply is a flat list on RESP2 and a map on RESP3.
+                info = values if isinstance(values, dict) else make_dict(values)
             else:
                 info = redis_client.ft(name).info()
             return convert_bytes(info)
@@ -2481,8 +2529,12 @@ class AsyncSearchIndex(BaseSearchIndex):
         self._redis_client = redis_client
         self._redis_url = redis_url
         self._connection_kwargs = connection_kwargs or {}
-        self._lock = asyncio.Lock()
+        # Guard lazy client and SQL executor creation, which suspend on an
+        # await. Loop-local so a reconnect after disconnect() works on a new
+        # event loop.
+        self._lock = LoopLocal(asyncio.Lock)
         self._sql_executors: dict[str, Any] = {}
+        self._sql_executors_lock = LoopLocal(asyncio.Lock)
 
         self._validated_client = kwargs.pop("_client_validated", False)
         # Must be assigned before _register_client_finalizer, which gates on
@@ -2603,7 +2655,7 @@ class AsyncSearchIndex(BaseSearchIndex):
                     "Build a new index, or pass redis_url so the index can "
                     "manage its own connection."
                 )
-            async with self._lock:
+            async with self._lock.get():
                 # Double-check to protect against concurrent access
                 if self._redis_client is None:
                     # Pass lib_name to connection factory
@@ -2623,17 +2675,28 @@ class AsyncSearchIndex(BaseSearchIndex):
                 self._lib_name,
             )
             self._validated_client = True
+        if isinstance(self._redis_client, AsyncRedisCluster):
+            # The async cluster client discovers its nodes on first use, so
+            # get_default_node() returns None on a fresh client. This is a
+            # no-op once the client is initialised.
+            await self._redis_client.initialize()
         return self._redis_client
 
     @staticmethod
     async def _info(name: str, redis_client: AsyncRedisClient) -> dict[str, Any]:
         try:
             if isinstance(redis_client, AsyncRedisCluster):
-                node = redis_client.get_random_node()
+                # Callers such as from_existing() pass a client that has not
+                # been through _get_client(), so initialise it here too.
+                await redis_client.initialize()
+                # Ask the node FT.CREATE and FT.DROPINDEX go to. A replica
+                # learns of a new index only once replication catches up.
+                node = redis_client.get_default_node()
                 values = await redis_client.execute_command(
                     "FT.INFO", name, target_nodes=node
                 )
-                info = make_dict(values)
+                # A raw reply is a flat list on RESP2 and a map on RESP3.
+                info = values if isinstance(values, dict) else make_dict(values)
             else:
                 info = await redis_client.ft(name).info()
             return convert_bytes(info)
@@ -3141,18 +3204,24 @@ class AsyncSearchIndex(BaseSearchIndex):
         cid = 0
         seen: set[str] = set()
         try:
-            result = await ft.aggregate(request)  # type: ignore[arg-type]
+            result = to_aggregate_result(
+                await ft.aggregate(request), request  # type: ignore[arg-type]
+            )
             while True:
                 # Capture the cursor id BEFORE parsing rows, so the finally
                 # block can release the cursor even if row parsing raises.
                 # A cursor id of 0 signals the server has released the cursor.
                 cid = result.cursor.cid if result.cursor else 0
-                keys = _dedupe_keys((_agg_row_to_key(row) for row in result.rows), seen)
+                # Expired matched documents produce an empty row with no __key.
+                keys = _dedupe_keys(
+                    (_agg_row_to_key(row) for row in result.rows if row), seen
+                )
                 if keys:
                     yield keys
-                if not cid:
+                if not cid or result.cursor is None:
                     break
-                result = await ft.aggregate(Cursor(cid))
+                cursor = result.cursor
+                result = to_aggregate_result(await ft.aggregate(cursor), cursor)
         except redis.exceptions.RedisError as e:
             raise RedisSearchError(
                 f"Error while iterating documents by filter: {str(e)}"
@@ -3310,9 +3379,11 @@ class AsyncSearchIndex(BaseSearchIndex):
         Returns:
             Result: Raw Redis aggregation results.
         """
+        request = args[0] if args else kwargs.get("query")
         client = await self._get_client()
         try:
-            return await client.ft(self.schema.index.name).aggregate(*args, **kwargs)
+            raw = await client.ft(self.schema.index.name).aggregate(*args, **kwargs)
+            return to_aggregate_result(raw, request)
         except redis.exceptions.RedisError as e:
             if "CROSSSLOT" in str(e):
                 raise RedisSearchError(
@@ -3400,27 +3471,37 @@ class AsyncSearchIndex(BaseSearchIndex):
                     all_results.append(parsed_result)
         return all_results
 
-    async def search(self, *args, **kwargs) -> "Result":
+    async def search(
+        self, query: str | Query, query_params: dict[str, Any] | None = None
+    ) -> "Result":
         """Perform an async search against the index.
 
         Wrapper around the search API that adds the index name
-        to the query and passes along the rest of the arguments
-        to the redis-py ft().search() method.
+        to the query and passes the query and its parameters to
+        redis-py's ``ft().search()``.
+
+        Args:
+            query (str | Query): The query string or redis-py ``Query`` to run.
+            query_params (dict[str, Any] | None): Values for the parameters
+                the query refers to, such as a query vector. Defaults to None.
 
         Returns:
-            Result: Raw Redis search results.
+            Result: The search results as a redis-py ``Result``, on every
+            protocol.
         """
         try:
             client = await self._get_client()
+            search = client.ft(self.schema.index.name)
             if isinstance(client, AsyncRedisCluster):
                 # Use special cluster search for AsyncRedisCluster
-                return await async_cluster_search(
-                    client.ft(self.schema.index.name),
-                    *args,
-                    **kwargs,  # type: ignore
-                )
-            else:
-                return await client.ft(self.schema.index.name).search(*args, **kwargs)  # type: ignore
+                return await async_cluster_search(search, query, query_params)  # type: ignore
+            st = time.monotonic()
+            results = await search.search(query, query_params)  # type: ignore
+            duration = (time.monotonic() - st) * 1000.0
+            if isinstance(results, dict):  # RESP3 clients get a dict back
+                _, built_query = search._mk_query_args(query, query_params)
+                results = to_search_result(search, results, built_query, duration)
+            return results
         except redis.exceptions.RedisError as e:
             if "CROSSSLOT" in str(e):
                 raise RedisSearchError(
@@ -3475,7 +3556,8 @@ class AsyncSearchIndex(BaseSearchIndex):
             params_substitution=query.params,  # type: ignore[arg-type]
             **kwargs,
         )  # type: ignore
-        return _convert_and_drop_empty_rows(results.results, "hybrid")  # type: ignore[union-attr]
+        normalized = to_hybrid_result(results, query)
+        return _convert_and_drop_empty_rows(normalized.results, "hybrid")  # type: ignore[union-attr]
 
     async def batch_query(
         self, queries: list[BaseQuery], batch_size: int = 10
@@ -3531,16 +3613,7 @@ class AsyncSearchIndex(BaseSearchIndex):
         sql_redis_options = _get_sql_redis_options(sql_query)
         cache_key = _sql_executor_cache_key(sql_redis_options)
 
-        sql_executors_lock = getattr(self, "_sql_executors_lock", None)
-        if sql_executors_lock is None:
-            sql_executors_lock = asyncio.Lock()
-            existing_sql_executors_lock = getattr(self, "_sql_executors_lock", None)
-            if existing_sql_executors_lock is None:
-                self._sql_executors_lock = sql_executors_lock
-            else:
-                sql_executors_lock = existing_sql_executors_lock
-
-        async with sql_executors_lock:
+        async with self._sql_executors_lock.get():
             executor = self._sql_executors.get(cache_key)
             if executor is None:
                 executor = await create_async_executor(client, **sql_redis_options)
@@ -3676,8 +3749,9 @@ class AsyncSearchIndex(BaseSearchIndex):
         """
         client = await self._get_client()
         if isinstance(client, AsyncRedisCluster):
-            target_nodes = client.get_random_node()
-            return convert_bytes(await target_nodes.execute_command("FT._LIST"))
+            # The default node, as in _info(): a replica may lag behind.
+            node = client.get_default_node()
+            return convert_bytes(await node.execute_command("FT._LIST"))
         else:
             return convert_bytes(await client.execute_command("FT._LIST"))
 
