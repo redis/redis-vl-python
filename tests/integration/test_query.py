@@ -383,6 +383,57 @@ def test_empty_tag_list_matches_nothing_when_combined(index, sample_data):
         assert index.query(range_query) == []
 
 
+@pytest.fixture(params=["hash", "json"])
+def tenant_groups_index(request, redis_url, worker_id):
+    unique_id = str(uuid.uuid4())[:8]
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": f"tenant_groups_{worker_id}_{unique_id}",
+                "prefix": f"tg_{worker_id}_{unique_id}",
+                "storage_type": request.param,
+            },
+            "fields": [
+                {"name": "tenant", "type": "tag"},
+                {"name": "groups", "type": "tag"},
+            ],
+        },
+        redis_url=redis_url,
+    )
+    index.create(overwrite=True)
+    index.load(
+        [
+            {"id": "1", "tenant": "acme", "groups": "admins"},
+            {"id": "2", "tenant": "other", "groups": "admins"},
+        ],
+        id_field="id",
+    )
+    yield index
+    index.delete(drop=True)
+
+
+@pytest.mark.parametrize("dialect", [1, 2])
+def test_empty_tag_list_combined_across_dialects(tenant_groups_index, dialect):
+    """An empty list narrows an AND and drops out of an OR, at both dialects.
+
+    At DIALECT 1 a `|` straight after a tag clause is a syntax error, so the
+    empty side has to be dropped from an OR rather than rendered.
+    """
+    acme = Tag("tenant") == "acme"
+    empty = Tag("groups") == []
+
+    def tenants(expression):
+        query = FilterQuery(
+            filter_expression=expression, return_fields=["tenant"], dialect=dialect
+        )
+        return sorted(doc["tenant"] for doc in tenant_groups_index.query(query))
+
+    assert tenants(acme | empty) == ["acme"]
+    assert tenants(empty | acme) == ["acme"]
+    assert tenants(acme & empty) == []
+    assert tenants(empty & acme) == []
+
+
 def search(
     query,
     index,

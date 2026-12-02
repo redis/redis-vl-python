@@ -263,14 +263,25 @@ class Tag(FilterField):
         if not self._value:
             if self._operator == FilterOperator.NE:
                 return "*"
-            return "(@{0}:{{{1}}} -@{0}:{{{1}}})".format(
-                self._field, self._NO_MATCH_TAG
-            )
+            return _NO_MATCH_TEMPLATE.format(field=self._field, tag=self._NO_MATCH_TAG)
 
         return self.OPERATOR_MAP[self._operator] % (
             self._field,
             self._formatted_tag_value,
         )
+
+
+_NO_MATCH_TEMPLATE = "(@{field}:{{{tag}}} -@{field}:{{{tag}}})"
+# The same field on both sides, or it is not a contradiction.
+_NO_MATCH = re.compile(
+    r"\(@(?P<field>[^:\s]+):\{%(tag)s\} -@(?P=field):\{%(tag)s\}\)"
+    % {"tag": re.escape(Tag._NO_MATCH_TAG)}
+)
+
+
+def _matches_nothing(rendered: str) -> bool:
+    """Report whether a rendered filter is exactly the no-match clause."""
+    return _NO_MATCH.fullmatch(rendered) is not None
 
 
 def _coerce_to_number(value: Any, owner: str, name: str) -> int | float:
@@ -922,9 +933,11 @@ class FilterExpression:
 
     Note:
         A filter that can match no document, such as ``Tag("g") == []``, is
-        rendered as a clause that matches nothing, so it narrows an ``&`` and
-        adds nothing to a ``|``. ``*`` (from ``None``, or ``!=`` an empty
-        collection) constrains nothing and is elided from both operators.
+        rendered as a clause that matches nothing. It is kept in an ``&``,
+        where it narrows the result to nothing, and dropped from a ``|``, where
+        the other operand already is the result. ``*`` (from ``None``, or
+        ``!=`` an empty collection) constrains nothing and is elided from both
+        operators, so ``None | (Tag("g") == [])`` still matches nothing.
 
     Note:
         Filter expressions are typically not called directly. Instead they are
@@ -959,6 +972,16 @@ class FilterExpression:
             return _right
         if _right == "*" != _left:
             return _left
+        # A union with nothing is the other operand, so the no-match clause is
+        # dropped from `|`. It also has to be: at DIALECT 1 a `|` straight after
+        # a tag clause's closing brace is a syntax error, so `(@a:{x} | <no
+        # match>)` would fail where `@a:{x}` alone, as `main` rendered it,
+        # succeeds. It is kept in `&`, where it is what narrows the result.
+        if operator_str.strip() == "|":
+            if _matches_nothing(_right):
+                return _left
+            if _matches_nothing(_left):
+                return _right
         return f"({_left}{operator_str}{_right})"
 
     def __str__(self) -> str:

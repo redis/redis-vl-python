@@ -628,13 +628,18 @@ def test_filters_combination():
     assert str(combined) == "(@tag_field:{tag1|tag2} | @tag_field:{tag3})"
 
     # An empty collection is a clause that matches nothing, so it stays in an
-    # AND, where it narrows to nothing, and adds nothing to an OR. Eliding it
-    # from the AND, as `*` is, would widen the query.
+    # AND, where it narrows to nothing. Eliding it from the AND, as `*` is,
+    # would widen the query. A union with nothing is the other operand, so it
+    # is dropped from an OR, which also keeps `x | []` valid at DIALECT 1.
     tf1 = Tag("tag_field") == []
     assert str(tf1) == NO_MATCH
     assert str(tf1 & tf2) == f"({NO_MATCH} @tag_field:{{tag3}})"
     assert str(tf2 & tf1) == f"(@tag_field:{{tag3}} {NO_MATCH})"
-    assert str(tf1 | tf2) == f"({NO_MATCH} | @tag_field:{{tag3}})"
+    assert str(tf1 | tf2) == str(tf2)
+    assert str(tf2 | tf1) == str(tf2)
+    assert str(tf1 | tf1) == NO_MATCH
+    # Only the bare clause is dropped; an AND that holds it is kept.
+    assert NO_MATCH in str((tf2 & tf1) | (Tag("other") == "x"))
 
     # Nesting does not lose it.
     other = Tag("other") == "x"
