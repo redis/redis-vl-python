@@ -20,7 +20,7 @@ from urllib.parse import quote
 import pytest
 from redis.exceptions import ConnectionError
 
-from redisvl.redis.connection import RedisConnectionFactory
+from redisvl.redis.connection import RedisConnectionFactory, make_lib_name
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -310,9 +310,11 @@ def test_build_async_redis_client_routes_sentinel_urls_without_warning():
         assert master_for_args[0][0] == "mymaster"
         assert master_for_args[1]["db"] == "0"
         assert master_for_args[1]["protocol"] == 2
-        # Both would reach every pooled connection; 'cluster' makes the
-        # first command fail and 'lib_name' warns on redis-py 8.1+.
+        # 'cluster' would reach every pooled connection and fail the first
+        # command. The wrapper name reaches them as the composed LIB-NAME.
         for passed in (call_args[1], master_for_args[1]):
             assert "cluster" not in passed
-            assert "lib_name" not in passed
+        identity = master_for_args[1].get("driver_info")
+        name = identity.formatted_name if identity else master_for_args[1]["lib_name"]
+        assert name == make_lib_name("mylib_v1.0")
         assert client is mock_master

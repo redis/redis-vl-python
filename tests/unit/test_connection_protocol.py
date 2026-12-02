@@ -3,8 +3,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from redisvl.redis.connection import RedisConnectionFactory
+from redisvl.redis.connection import RedisConnectionFactory, make_lib_name
 from redisvl.utils.utils import assert_no_warnings
+
+
+def _handshake_name(kwargs):
+    """The LIB-NAME a connection built from these kwargs sends on connect.
+
+    redis-py 7.2+ takes a DriverInfo, so lib_name must not be passed there
+    (8.1 deprecates it); older redis-py only has lib_name.
+    """
+    if "driver_info" in kwargs:
+        assert "lib_name" not in kwargs
+        return kwargs["driver_info"].formatted_name
+    return kwargs["lib_name"]
 
 
 def test_sync_connection_defaults_to_resp2():
@@ -56,7 +68,9 @@ async def test_async_connection_defaults_to_resp2():
     ) as from_url:
         await RedisConnectionFactory._get_aredis_connection("redis://localhost:6379")
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=2)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 2
 
 
 @pytest.mark.asyncio
@@ -70,7 +84,9 @@ async def test_async_connection_preserves_explicit_protocol():
             "redis://localhost:6379", protocol=3
         )
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=3)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 3
 
 
 def test_deprecated_async_connection_defaults_to_resp2():
@@ -80,7 +96,9 @@ def test_deprecated_async_connection_defaults_to_resp2():
     ):
         RedisConnectionFactory.get_async_redis_connection("redis://localhost:6379")
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=2)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 2
 
 
 def test_deprecated_async_connection_preserves_explicit_protocol():
@@ -92,7 +110,9 @@ def test_deprecated_async_connection_preserves_explicit_protocol():
             "redis://localhost:6379", protocol=3
         )
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=3)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 3
 
 
 def test_async_cluster_connection_defaults_to_resp2():
@@ -215,7 +235,9 @@ def test_build_async_redis_client_routes_cluster_urls_to_the_cluster_client(
         RedisConnectionFactory.build_async_redis_client(url, **extra_kwargs)
 
     standalone.assert_not_called()
-    cluster.assert_called_once_with(expected_url, protocol=2)
+    cluster.assert_called_once()
+    assert cluster.call_args.args == (expected_url,)
+    assert cluster.call_args.kwargs["protocol"] == 2
 
 
 def test_build_async_redis_client_requires_a_url_or_env_var(monkeypatch):
@@ -224,14 +246,18 @@ def test_build_async_redis_client_requires_a_url_or_env_var(monkeypatch):
         RedisConnectionFactory.build_async_redis_client()
 
 
-def test_build_async_redis_client_does_not_forward_lib_name():
-    """redis-py 8.1+ deprecates lib_name; forwarding it warns on connect."""
+def test_build_async_redis_client_sends_lib_name_through_the_handshake():
+    """Every connection reports the wrapper, and redis-py 8.1+ does not warn.
+
+    lib_name becomes the composed RedisVL name, passed as a DriverInfo where
+    redis-py has one rather than as its deprecated lib_name keyword.
+    """
     with patch("redisvl.redis.connection.AsyncRedis.from_url") as from_url:
         RedisConnectionFactory.build_async_redis_client(
             "redis://localhost:6379", lib_name="mylib_v1.0"
         )
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=2)
+    assert _handshake_name(from_url.call_args.kwargs) == make_lib_name("mylib_v1.0")
 
 
 def test_get_async_redis_connection_warning_names_the_replacement():

@@ -22,6 +22,13 @@ from redis.exceptions import ResponseError
 from redis.retry import Retry
 from redis.sentinel import Sentinel, SentinelConnectionPool
 
+try:
+    # redis-py 7.2+ identifies connections through DriverInfo, which 8.1
+    # prefers to the lib_name keyword it deprecates.
+    from redis.driver_info import DriverInfo
+except ImportError:  # pragma: no cover - older redis-py
+    DriverInfo = None  # type: ignore[assignment,misc]
+
 from redisvl import __version__
 from redisvl.redis.constants import (
     REDIS_URL_ENV_VAR,
@@ -260,6 +267,31 @@ def make_lib_name(*args) -> str:
         if arg:
             custom_libs += f";{arg}"
     return f"redis-py({custom_libs})"
+
+
+def _set_handshake_identity(kwargs: dict[str, Any]) -> None:
+    """Make every connection a client opens report RedisVL and its wrapper.
+
+    redis-py sends ``CLIENT SETINFO LIB-NAME`` each time it opens a
+    connection, so the name given here reaches every pooled connection,
+    including those opened later by pool growth or a reconnect. A
+    ``CLIENT SETINFO`` issued afterwards reaches only the one connection it
+    runs on.
+
+    Consumes ``lib_name`` (the wrapper's name) from ``kwargs`` and replaces it
+    with the composed ``redis-py(redisvl_v...;<wrapper>)`` name, as a
+    ``DriverInfo`` where redis-py has one, so that redis-py does not warn that
+    ``lib_name`` is deprecated. A ``driver_info`` the caller passed is left
+    as it is.
+    """
+    lib_name = kwargs.pop("lib_name", None)
+    if "driver_info" in kwargs:
+        return
+    composed = make_lib_name(lib_name)
+    if DriverInfo is not None:
+        kwargs["driver_info"] = DriverInfo(name=composed)
+    else:
+        kwargs["lib_name"] = composed
 
 
 def _identify_client(client: SyncRedisClient, lib_name: str | None = None) -> None:
@@ -916,12 +948,11 @@ class RedisConnectionFactory:
         ``protocol`` defaults to 2 (RESP2).
 
         The client makes no connection until its first command, so an
-        unreachable server is reported then, not here. When it connects,
-        redis-py identifies it as plain ``redis-py``, not as RedisVL. To
-        report RedisVL and your own library name, await
-        ``validate_async_redis(client, lib_name)`` on it once an event loop
-        is running; a ``lib_name`` keyword passed here is ignored, because
-        redis-py would otherwise warn that it is deprecated.
+        unreachable server is reported then, not here. Every connection it
+        opens reports itself to the server as
+        ``redis-py(redisvl_v<version>;<lib_name>)``, where ``lib_name`` is the
+        optional keyword naming a library that wraps RedisVL. A
+        ``driver_info`` keyword, if given, takes precedence.
 
         Args:
             redis_url (Optional[str]): The URL of the Redis server. If not
@@ -943,10 +974,7 @@ class RedisConnectionFactory:
         url = redis_url or get_address_from_env()
         # Keep sync and async clients on the same backward-compatible default.
         kwargs.setdefault("protocol", 2)
-        # lib_name names a library wrapping RedisVL, and only CLIENT SETINFO
-        # (which this function cannot await) reports it. Passed on, redis-py
-        # 8.1+ warns that it is deprecated when the first connection opens.
-        kwargs.pop("lib_name", None)
+        _set_handshake_identity(kwargs)
 
         if url.startswith("redis+sentinel"):
             # The Sentinel pool hands its kwargs to every connection, and an
@@ -975,10 +1003,10 @@ class RedisConnectionFactory:
         call :meth:`build_async_redis_client` instead, which returns the same
         client, does not warn, and will not change.
 
-        Unlike the client the index builds for itself, the client returned
-        here reports itself as plain redis-py rather than RedisVL, and
-        defers its first connection to the first command. To avoid managing a client at all, pass ``redis_url``
-        to :class:`~redisvl.index.AsyncSearchIndex` and let it build one.
+        The client defers its first connection to the first command, and
+        each connection reports RedisVL (and ``lib_name``, if given) to the
+        server. To avoid managing a client at all, pass ``redis_url`` to
+        :class:`~redisvl.index.AsyncSearchIndex` and let it build one.
 
         Args:
             redis_url (Optional[str]): The URL of the Redis server. If not

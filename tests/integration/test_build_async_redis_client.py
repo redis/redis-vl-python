@@ -106,31 +106,16 @@ def test_client_can_be_built_where_no_event_loop_is_running(redis_url):
     assert asyncio.run(use())
 
 
-async def test_client_is_not_identified_until_validated(redis_url):
-    """It cannot await CLIENT SETINFO, so identifying it is the caller's step."""
-    client = _build_without_warnings(redis_url)
-    try:
-        info = await client.client_info()
-        assert info["lib-name"] == "redis-py"
+async def test_lib_name_keyword_reaches_the_server_without_a_warning(redis_url):
+    """redis-py 8.1+ warns when a connection is opened with lib_name.
 
-        await RedisConnectionFactory.validate_async_redis(client, "mylib_v1.0")
-
-        info = await client.client_info()
-        assert info["lib-name"] == f"redis-py(redisvl_v{__version__};mylib_v1.0)"
-    finally:
-        await client.aclose()
-
-
-async def test_lib_name_keyword_causes_no_warning_when_connecting(redis_url):
-    """redis-py 8.1+ deprecates lib_name, warning when a connection opens.
-
-    The builder drops it, so neither building nor the first command warns,
-    and the connection reports plain redis-py until validate_async_redis.
+    The builder sends the wrapper's name through the connection handshake
+    instead, so the server sees it and nothing warns.
     """
     client = _build_without_warnings(redis_url, lib_name="mylib_v1.0")
     try:
         info = await client.client_info()
-        assert info["lib-name"] == "redis-py"
+        assert info["lib-name"] == f"redis-py(redisvl_v{__version__};mylib_v1.0)"
     finally:
         await client.aclose()
 
@@ -143,3 +128,76 @@ async def test_cluster_url_gives_a_cluster_client(redis_cluster_url):
         assert await client.ping()
     finally:
         await client.aclose()
+
+
+async def _lib_names_of_concurrent_connections(client, n: int = 4) -> list[dict]:
+    """Run n CLIENT INFO calls at once, so the pool opens several connections."""
+    return list(await asyncio.gather(*(client.client_info() for _ in range(n))))
+
+
+@pytest.mark.parametrize(
+    "lib_name, expected_suffix",
+    [(None, ""), ("mylib_v1.0", ";mylib_v1.0")],
+    ids=["no-wrapper", "wrapper"],
+)
+async def test_every_pooled_connection_reports_redisvl_and_the_wrapper(
+    redis_url, lib_name, expected_suffix
+):
+    """CLIENT SETINFO after the fact labels one connection; the handshake
+    labels all of them, including those opened by pool growth or reconnects."""
+    expected = f"redis-py(redisvl_v{__version__}{expected_suffix})"
+    kwargs = {"lib_name": lib_name} if lib_name else {}
+    client = _build_without_warnings(redis_url, **kwargs)
+    try:
+        infos = await _lib_names_of_concurrent_connections(client)
+        assert len({info["id"] for info in infos}) > 1, "pool did not grow"
+        assert [info["lib-name"] for info in infos] == [expected] * len(infos)
+
+        await client.connection_pool.disconnect()
+
+        infos = await _lib_names_of_concurrent_connections(client)
+        assert [info["lib-name"] for info in infos] == [expected] * len(infos)
+    finally:
+        await client.aclose()
+
+
+async def test_async_search_index_connections_keep_the_wrapper_name(redis_url):
+    """AsyncSearchIndex builds through _get_aredis_connection, which delegates
+    to the builder, so its pooled connections must carry the wrapper too."""
+    from redisvl.index import AsyncSearchIndex
+
+    index = AsyncSearchIndex.from_dict(
+        {
+            "index": {"name": "build_async_lib_name", "prefix": "build_async_lib"},
+            "fields": [{"name": "tag", "type": "tag"}],
+        },
+        redis_url=redis_url,
+        lib_name="mylib_v1.0",
+    )
+    expected = f"redis-py(redisvl_v{__version__};mylib_v1.0)"
+    try:
+        client = await index._get_client()
+        infos = await _lib_names_of_concurrent_connections(client)
+        assert [info["lib-name"] for info in infos] == [expected] * len(infos)
+
+        await client.connection_pool.disconnect()
+
+        infos = await _lib_names_of_concurrent_connections(client)
+        assert [info["lib-name"] for info in infos] == [expected] * len(infos)
+    finally:
+        await index.disconnect()
+
+
+def test_caller_supplied_driver_info_is_respected(redis_url):
+    driver_info_module = pytest.importorskip("redis.driver_info")
+    info = driver_info_module.DriverInfo(name="custom-name")
+
+    client = _build_without_warnings(redis_url, driver_info=info, lib_name="ignored")
+
+    async def lib_name() -> str:
+        try:
+            return (await client.client_info())["lib-name"]
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(lib_name()) == "custom-name"
