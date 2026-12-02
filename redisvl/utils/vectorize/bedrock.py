@@ -24,6 +24,7 @@ else:
 
 def _credential_errors() -> tuple[type[Exception], ...]:
     from botocore.exceptions import (
+        CredentialRetrievalError,
         NoCredentialsError,
         PartialCredentialsError,
         SSOTokenLoadError,
@@ -32,6 +33,7 @@ def _credential_errors() -> tuple[type[Exception], ...]:
     )
 
     return (
+        CredentialRetrievalError,
         NoCredentialsError,
         PartialCredentialsError,
         SSOTokenLoadError,
@@ -42,25 +44,20 @@ def _credential_errors() -> tuple[type[Exception], ...]:
 
 def _is_retryable(exc: BaseException) -> bool:
     """Do not retry programming errors or credential and login failures."""
-    if isinstance(exc, TypeError):
-        return False
-    try:
-        return not isinstance(exc, _credential_errors())
-    except ImportError:
-        return True
+    return not isinstance(exc, (TypeError, *_credential_errors()))
 
 
 class BedrockVectorizer(BaseVectorizer):
     """The BedrockVectorizer class utilizes Amazon Bedrock's API to generate
     embeddings for text or image data.
 
-    This vectorizer is designed to interact with Amazon Bedrock API,
-    requiring AWS credentials for authentication. The credentials can be provided
-    directly in the `api_config` dictionary or through environment variables:
-    - AWS_ACCESS_KEY_ID
-    - AWS_SECRET_ACCESS_KEY
-    - AWS_SESSION_TOKEN (optional, for temporary credentials)
-    - AWS_REGION (defaults to us-east-1)
+    Supply explicit AWS credentials in `api_config` or as constructor keyword
+    arguments. When explicit credentials are omitted, each vectorizer uses a
+    fresh boto3 session and its default credential chain. The chain can resolve
+    credentials from environment variables, shared profiles, AWS IAM Identity
+    Center (SSO), assumed IAM roles, containers, or instance metadata, with
+    refresh handled by the SDK where supported. The region defaults to
+    us-east-1 when neither `aws_region` nor `AWS_REGION` is set.
 
     The vectorizer supports synchronous operations with batch processing and
     preprocessing capabilities.
@@ -70,12 +67,13 @@ class BedrockVectorizer(BaseVectorizer):
 
     .. code-block:: python
 
-        # Basic usage with explicit credentials
+        # Explicit temporary credentials
         vectorizer = BedrockVectorizer(
             model="amazon.titan-embed-text-v2:0",
             api_config={
                 "aws_access_key_id": "your_access_key",
                 "aws_secret_access_key": "your_secret_key",
+                "aws_session_token": "your_session_token",
                 "aws_region": "us-east-1"
             }
         )
@@ -134,8 +132,8 @@ class BedrockVectorizer(BaseVectorizer):
             model (str): The Bedrock model ID to use. Defaults to amazon.titan-embed-text-v2:0
             api_config (Optional[Dict[str, str]]): AWS credentials and config.
                 Can include: aws_access_key_id, aws_secret_access_key,
-                aws_session_token, aws_region. If not provided, will use
-                environment variables, then boto3's default credential chain.
+                aws_session_token, aws_region. If explicit credentials are omitted,
+                boto3 uses its default credential chain.
             dtype (str): the default datatype to use when embedding text as byte arrays.
                 Used when setting `as_buffer=True` in calls to embed() and embed_many().
                 Defaults to 'float32'.
@@ -143,10 +141,14 @@ class BedrockVectorizer(BaseVectorizer):
                 better performance with repeated texts. Defaults to None.
 
         Raises:
-            ValueError: If only one of the access key / secret key is provided,
-                or either one is an empty string.
+            ValueError: If the explicit key pair is incomplete or empty, a session
+                token is supplied without both keys, credential values conflict
+                between api_config and keyword arguments, or the dtype is invalid.
             ImportError: If boto3 is not installed.
-            ValueError: If an invalid dtype is provided.
+            botocore.exceptions.NoCredentialsError: If the SDK cannot find credentials.
+            botocore.exceptions.CredentialRetrievalError: If a provider fails to
+                retrieve credentials. Other SDK credential and login errors also
+                propagate directly.
         """
         super().__init__(model=model, dtype=dtype, cache=cache)
         # Initialize client and set up the model
@@ -165,17 +167,20 @@ class BedrockVectorizer(BaseVectorizer):
 
     def _initialize_client(self, api_config: dict[str, Any] | None, **kwargs):
         """
-        Setup the Bedrock client using the provided API keys or
-        environment variables.
+        Set up the Bedrock client with explicit credentials or the default chain.
 
         Args:
             api_config: Dictionary with AWS credentials and configuration
             **kwargs: Additional arguments to pass to boto3 client
 
         Raises:
-            ImportError: If boto3 is not installed
-            ValueError: If only one of the access key / secret key is provided,
-                or either one is an empty string
+            ImportError: If boto3 is not installed.
+            ValueError: If the explicit key pair is incomplete or empty, a session
+                token is supplied without both keys, or credential values conflict
+                between api_config and keyword arguments.
+            botocore.exceptions.CredentialRetrievalError: If a provider fails to
+                retrieve credentials during client setup. Other SDK credential
+                and login errors also propagate directly.
         """
         try:
             import boto3  # type: ignore
@@ -243,7 +248,9 @@ class BedrockVectorizer(BaseVectorizer):
         client_kwargs.update(kwargs)
 
         # Store client as a regular attribute instead of PrivateAttr
-        self._client = boto3.client("bedrock-runtime", **client_kwargs)
+        self._client = boto3.session.Session().client(
+            "bedrock-runtime", **client_kwargs
+        )
 
     def _set_model_dims(self) -> int:
         """
