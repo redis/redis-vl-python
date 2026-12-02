@@ -53,7 +53,6 @@ if TYPE_CHECKING:
     from redis.commands.search.result import Result
     from redisvl.query.query import BaseQuery
 
-from redis.client import NEVER_DECODE
 from redis.commands.search.aggregation import AggregateRequest
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
@@ -98,7 +97,7 @@ from redisvl.schema.fields import (
     VectorIndexAlgorithm,
 )
 from redisvl.utils.log import get_logger
-from redisvl.utils.redis_protocol import get_protocol_version
+from redisvl.utils.redis_protocol import get_search_options
 
 logger = get_logger(__name__)
 
@@ -2090,9 +2089,7 @@ class SearchIndex(BaseSearchIndex):
         """
         all_results = []
         search = self._redis_client.ft(self.schema.index.name)
-        options = {}
-        if get_protocol_version(self._redis_client) not in ["3", 3]:
-            options[NEVER_DECODE] = True
+        options = get_search_options(self._redis_client)
 
         for i in range(0, len(queries), batch_size):
             batch_queries = queries[i : i + batch_size]
@@ -3444,9 +3441,7 @@ class AsyncSearchIndex(BaseSearchIndex):
         all_results = []
         client = await self._get_client()
         search = client.ft(self.schema.index.name)
-        options = {}
-        if get_protocol_version(client) not in ["3", 3]:
-            options[NEVER_DECODE] = True
+        options = get_search_options(client)
 
         for i in range(0, len(queries), batch_size):
             batch_queries = queries[i : i + batch_size]

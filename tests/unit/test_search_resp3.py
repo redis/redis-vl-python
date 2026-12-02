@@ -8,7 +8,7 @@ on every response format; these tests cover the cluster branch, which the
 integration suite runs only with --run-cluster-tests and CI does not run.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
@@ -69,3 +69,72 @@ async def test_async_cluster_query_on_resp3():
         {"id": "test:1", "t": "foo"}
     ]
     assert await index.query(CountQuery(FilterExpression("*"))) == 1
+
+
+def test_cluster_search_never_decodes_on_resp3():
+    from redis.client import NEVER_DECODE
+
+    index = _resp3_cluster_index(SearchIndex, RedisCluster, Search)
+    index.query(FilterQuery(filter_expression="@t:{foo}"))
+
+    kwargs = index._redis_client.execute_command.call_args.kwargs
+    assert kwargs.get(NEVER_DECODE) is True
+
+
+@pytest.mark.asyncio
+async def test_async_cluster_search_never_decodes_on_resp3():
+    from redis.client import NEVER_DECODE
+
+    index = _resp3_cluster_index(AsyncSearchIndex, AsyncRedisCluster, AsyncSearch)
+    client = await index._get_client()
+    await index.query(FilterQuery(filter_expression="@t:{foo}"))
+
+    kwargs = client.execute_command.call_args.kwargs
+    assert kwargs.get(NEVER_DECODE) is True
+
+
+def _resp3_standalone_index(index_cls, client_cls, search_cls, pipe):
+    """Build an index on a RESP3 standalone client whose pipeline is `pipe`."""
+    schema = IndexSchema.from_dict(
+        {
+            "index": {"name": INDEX_NAME, "prefix": "test"},
+            "fields": [{"name": "t", "type": "tag"}],
+        }
+    )
+    client = MagicMock(spec=client_cls)
+    client.connection_pool = MagicMock(connection_kwargs={"protocol": 3})
+    client.ft.return_value = search_cls(client, index_name=INDEX_NAME)
+    client.pipeline.return_value = pipe
+    return index_cls(schema=schema, redis_client=client)
+
+
+def test_batch_search_never_decodes_on_resp3():
+    from redis import Redis
+    from redis.client import NEVER_DECODE
+
+    pipe = MagicMock()
+    pipe.__enter__.return_value = pipe
+    pipe.execute.return_value = [RESP3_REPLY]
+    index = _resp3_standalone_index(SearchIndex, Redis, Search, pipe)
+
+    index.batch_search(["@t:{foo}"])
+
+    assert pipe.execute_command.call_args.args[0] == "FT.SEARCH"
+    assert pipe.execute_command.call_args.kwargs.get(NEVER_DECODE) is True
+
+
+@pytest.mark.asyncio
+async def test_async_batch_search_never_decodes_on_resp3():
+    from redis.asyncio import Redis as AsyncRedis
+    from redis.client import NEVER_DECODE
+
+    pipe = MagicMock()
+    pipe.__aenter__ = AsyncMock(return_value=pipe)
+    pipe.__aexit__ = AsyncMock(return_value=False)
+    pipe.execute = AsyncMock(return_value=[RESP3_REPLY])
+    index = _resp3_standalone_index(AsyncSearchIndex, AsyncRedis, AsyncSearch, pipe)
+
+    await index.batch_search(["@t:{foo}"])
+
+    assert pipe.execute_command.call_args.args[0] == "FT.SEARCH"
+    assert pipe.execute_command.call_args.kwargs.get(NEVER_DECODE) is True

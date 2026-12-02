@@ -5,7 +5,7 @@ from typing import Any, cast
 
 from redis import RedisCluster
 from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
-from redis.client import NEVER_DECODE, Pipeline
+from redis.client import Pipeline
 from redis.commands.search import AsyncSearch, Search
 from redis.commands.search.aggregation import AggregateResult, Cursor
 from redis.commands.search.commands import (
@@ -26,7 +26,7 @@ from redis.commands.search.query import Query
 from redis.commands.search.result import Result
 from redis.exceptions import ResponseError
 
-from redisvl.utils.redis_protocol import get_protocol_version
+from redisvl.utils.redis_protocol import get_search_options
 from redisvl.utils.utils import lazy_import
 
 # Lazy import numpy
@@ -436,9 +436,7 @@ def cluster_search(
     args, built_query = client._mk_query_args(query, query_params=query_params)
     st = time.monotonic()
 
-    options = {}
-    if get_protocol_version(client.client) not in ["3", 3]:
-        options[NEVER_DECODE] = True
+    options = get_search_options(client.client)
 
     node = client.client.get_default_node()
     res = client.execute_command(SEARCH_CMD, *args, **options, target_nodes=[node])
@@ -461,9 +459,7 @@ async def async_cluster_search(
     args, built_query = client._mk_query_args(query, query_params=query_params)
     st = time.monotonic()
 
-    options = {}
-    if get_protocol_version(client.client) not in ["3", 3]:
-        options[NEVER_DECODE] = True
+    options = get_search_options(client.client)
 
     node = client.client.get_default_node()
     res = await client.execute_command(
