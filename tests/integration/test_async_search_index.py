@@ -9,7 +9,7 @@ from redisvl.exceptions import QueryValidationError, RedisSearchError, RedisVLEr
 from redisvl.index import AsyncSearchIndex
 from redisvl.query import TextQuery, VectorQuery
 from redisvl.query.query import FilterQuery
-from redisvl.redis.utils import convert_bytes
+from redisvl.redis.utils import array_to_buffer, convert_bytes
 from redisvl.schema import IndexSchema, StorageType
 from redisvl.schema.fields import VectorIndexAlgorithm
 
@@ -347,6 +347,49 @@ async def test_search_index_load_preprocess(async_index):
 
     with pytest.raises(RedisVLError):
         await async_index.load(data, id_field="id", preprocess=bad_preprocess)
+
+
+# decode_responses=True used to raise UnicodeDecodeError (#875); False checks
+# that the default client still gets the same record.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decode_responses", [False, True])
+async def test_search_index_fetch_hash_vector(
+    redis_url, redis_test_name, decode_responses
+):
+    # float32 0.1 packs to b"\xcd\xcc\xcc=", which is not valid UTF-8.
+    embedding = array_to_buffer([0.1, 0.1, 0.1, 0.1], "float32")
+    name = redis_test_name("fetch_hash_vector")
+    client = AsyncRedis.from_url(redis_url, decode_responses=decode_responses)
+    index = AsyncSearchIndex.from_dict(
+        {
+            "index": {"name": name, "prefix": name, "storage_type": "hash"},
+            "fields": [
+                {"name": "text", "type": "text"},
+                {
+                    "name": "embedding",
+                    "type": "vector",
+                    "attrs": {
+                        "algorithm": "flat",
+                        "dims": 4,
+                        "datatype": "float32",
+                        "distance_metric": "cosine",
+                    },
+                },
+            ],
+        },
+        redis_client=client,
+    )
+    await index.create(overwrite=True, drop=True)
+    try:
+        await index.load(
+            [{"id": "1", "text": "hello", "embedding": embedding}], id_field="id"
+        )
+        res = await index.fetch("1")
+        assert res["text"] == "hello"
+        assert res["embedding"] == embedding
+    finally:
+        await index.delete(drop=True)
+        await client.aclose()
 
 
 @pytest.mark.asyncio
