@@ -197,7 +197,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
 
         try:
             from google import genai
-            from google.genai.types import EmbedContentConfig
+            from google.genai.types import Content, EmbedContentConfig, Part
         except ImportError:
             raise ImportError(
                 "GoogleGenAIVectorizer requires the google-genai library. "
@@ -205,6 +205,8 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             )
 
         self._config_cls = EmbedContentConfig
+        self._content_cls = Content
+        self._part_cls = Part
         backend = self._resolve_backend(api_config)
 
         if backend == "vertex":
@@ -340,6 +342,15 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         if not all(isinstance(c, str) for c in contents):
             raise TypeError("Input contents must be a list of strings to embed.")
 
+    def _batch_contents(self, batch: list[str]) -> list[Any]:
+        """Wrap each input in its own ``Content``.
+
+        A plain list of strings is not guaranteed to map to one embedding per
+        string: ``gemini-embedding-2`` aggregates it into a single vector.
+        One ``Content`` per input yields one embedding per input on all models.
+        """
+        return [self._content_cls(parts=[self._part_cls(text=text)]) for text in batch]
+
     @_retry_unless_permanent
     def _embed(self, content: str, **kwargs) -> list[float]:
         """Generate a vector embedding for a single string."""
@@ -364,7 +375,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings: list[list[float]] = []
         for batch in self.batchify(contents, batch_size):
             response = self._client.models.embed_content(
-                model=self.model, contents=batch, config=config
+                model=self.model, contents=self._batch_contents(batch), config=config
             )
             batch_embeddings = self._embeddings_from_response(response, len(batch))
             embeddings.extend(self._values(e) for e in batch_embeddings)
@@ -394,7 +405,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings: list[list[float]] = []
         for batch in self.batchify(contents, batch_size):
             response = await self._client.aio.models.embed_content(
-                model=self.model, contents=batch, config=config
+                model=self.model, contents=self._batch_contents(batch), config=config
             )
             batch_embeddings = self._embeddings_from_response(response, len(batch))
             embeddings.extend(self._values(e) for e in batch_embeddings)
