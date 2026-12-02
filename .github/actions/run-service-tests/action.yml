@@ -99,10 +99,15 @@ runs:
       with:
         credentials_json: ${{ env.GOOGLE_CREDENTIALS }}
 
+    - name: Pull Redis image
+      shell: bash
+      run: .github/scripts/pull_redis_image.sh
+
     - name: Run full test suite
       shell: bash
       env:
         PYTEST_ARGS: ${{ inputs.pytest-args }}
+        REDISVL_TEST_SKIP_PULL: "1"   # pulled by the step above
       run: |
         make test-all ARGS="$PYTEST_ARGS"
 

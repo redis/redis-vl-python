@@ -31,22 +31,24 @@ def _row_to_dict(row):
     return d
 
 
+def _sorted_rows(rows):
+    """Normalise rows and put them in a fixed order. Redis returns rows of equal
+    rank, and every row of an unsorted FT.AGGREGATE, in no guaranteed order, so
+    two calls can list the same rows differently."""
+    return sorted(
+        (_row_to_dict(row) for row in rows), key=lambda d: repr(sorted(d.items()))
+    )
+
+
 def assert_results_equal(res2, res3):
-    """Assert protocol 2 and protocol 3 results are equal, ignoring field order and execution_time/total."""
+    """Assert protocol 2 and protocol 3 results hold the same rows, ignoring row
+    order, field order and execution_time/total."""
     if isinstance(res2, list) and isinstance(res3, list):
-        assert len(res2) == len(res3)
-        for r2, r3 in zip(res2, res3):
-            d2 = _row_to_dict(r2)
-            d3 = _row_to_dict(r3)
-            assert d2 == d3
+        assert _sorted_rows(res2) == _sorted_rows(res3)
     elif hasattr(res2, "rows") and hasattr(res3, "rows"):
-        assert len(res2.rows) == len(res3.rows)
-        for r2, r3 in zip(res2.rows, res3.rows):
-            assert _row_to_dict(r2) == _row_to_dict(r3)
+        assert _sorted_rows(res2.rows) == _sorted_rows(res3.rows)
     elif hasattr(res2, "results") and hasattr(res3, "results"):
-        assert len(res2.results) == len(res3.results)
-        for r2, r3 in zip(res2.results, res3.results):
-            assert _row_to_dict(r2) == _row_to_dict(r3)
+        assert _sorted_rows(res2.results) == _sorted_rows(res3.results)
     else:
         assert _row_to_dict(res2) == _row_to_dict(res3)
 
