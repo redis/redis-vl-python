@@ -1,3 +1,4 @@
+from redis.client import NEVER_DECODE
 import json
 from collections.abc import Collection
 from typing import Any, Callable, Iterable
@@ -634,6 +635,18 @@ class HashStorage(BaseStorage):
             await client.hset(name=key, mapping=mapping)
 
     @staticmethod
+    def _uses_decode_responses(client: Any) -> bool:
+        pool = getattr(client, "connection_pool", None)
+        kwargs = getattr(pool, "connection_kwargs", None)
+        if isinstance(kwargs, dict) and kwargs.get("decode_responses"):
+            return True
+        nodes_manager = getattr(client, "nodes_manager", None)
+        cluster_kwargs = getattr(nodes_manager, "connection_kwargs", None)
+        return isinstance(cluster_kwargs, dict) and bool(
+            cluster_kwargs.get("decode_responses")
+        )
+
+    @staticmethod
     def _get(client: SyncRedisClient, key: str) -> dict[str, Any]:
         """Synchronously retrieve a hash value from Redis for the given key.
 
@@ -644,6 +657,8 @@ class HashStorage(BaseStorage):
         Returns:
             Dict[str, Any]: The retrieved hash from Redis.
         """
+        if HashStorage._uses_decode_responses(client):
+            return client.execute_command("HGETALL", key, **{NEVER_DECODE: True})  # type: ignore
         return client.hgetall(key)  # type: ignore
 
     @staticmethod
@@ -659,9 +674,14 @@ class HashStorage(BaseStorage):
         Returns:
             Dict[str, Any]: The retrieved hash from Redis.
         """
+        use_never_decode = HashStorage._uses_decode_responses(client)
         if isinstance(client, (AsyncPipeline, AsyncClusterPipeline)):
+            if use_never_decode:
+                return client.execute_command("HGETALL", key, **{NEVER_DECODE: True})  # type: ignore[return-value]
             return client.hgetall(key)  # type: ignore[return-value]
         else:
+            if use_never_decode:
+                return await client.execute_command("HGETALL", key, **{NEVER_DECODE: True})  # type: ignore[return-value, misc]
             return await client.hgetall(key)  # type: ignore[return-value, misc]
 
 
