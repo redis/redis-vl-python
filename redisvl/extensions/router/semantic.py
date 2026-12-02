@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, Self
 
 import redis.commands.search.reducers as reducers
 import yaml
@@ -163,7 +163,7 @@ class SemanticRouter(BaseModel):
         redis_client: SyncRedisClient | None = None,
         redis_url: str = "redis://localhost:6379",
         **kwargs,
-    ) -> "SemanticRouter":
+    ) -> Self:
         """Return SemanticRouter instance from existing index.
 
         Reads the stored route config with ``JSON.GET``, so unlike
@@ -551,22 +551,7 @@ class SemanticRouter(BaseModel):
     def _get_async_index(self) -> AsyncSearchIndex:
         """Lazily construct the async search index over the same Redis index."""
         if self._aindex is None:
-            index = self._index
-            if index._owns_redis_client and index._redis_url:
-                self._aindex = AsyncSearchIndex(
-                    schema=index.schema,
-                    redis_url=index._redis_url,
-                    connection_kwargs=index._connection_kwargs or None,
-                    lib_name=index._lib_name,
-                )
-            else:
-                self._aindex = AsyncSearchIndex(
-                    schema=index.schema,
-                    redis_client=RedisConnectionFactory.sync_to_async_redis(
-                        index._redis_client  # type: ignore[arg-type]
-                    ),
-                    owns_client=True,
-                )
+            self._aindex = self._index._to_async()
         return self._aindex
 
     @property
@@ -913,7 +898,7 @@ class SemanticRouter(BaseModel):
         cls,
         data: dict[str, Any],
         **kwargs,
-    ) -> "SemanticRouter":
+    ) -> Self:
         """Create a SemanticRouter from a dictionary.
 
         Args:
@@ -991,7 +976,7 @@ class SemanticRouter(BaseModel):
         cls,
         file_path: str,
         **kwargs,
-    ) -> "SemanticRouter":
+    ) -> Self:
         """Create a SemanticRouter from a YAML file.
 
         Args:
