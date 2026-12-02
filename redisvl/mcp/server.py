@@ -360,10 +360,15 @@ class RedisVLMCPServer(FastMCP):
             try:
                 return await asyncio.wait_for(awaitable, timeout=timeout_seconds)
             finally:
-                async with self._request_state_lock.get():
-                    self._active_requests -= 1
-                    if self._active_requests == 0:
+                # No await, so no lock is needed. This also runs when a dead
+                # loop's coroutine is finalised outside any loop, where get()
+                # raises; the next loop's get() then rebuilds the event set.
+                self._active_requests -= 1
+                if self._active_requests == 0:
+                    try:
                         self._active_requests_drained.get().set()
+                    except RuntimeError:
+                        pass
         finally:
             semaphore.release()
 

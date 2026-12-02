@@ -496,7 +496,9 @@ def test_async_search_index_reconnects_on_a_second_event_loop():
         executor.execute = AsyncMock(return_value=SimpleNamespace(rows=[]))
         return executor
 
-    sql_redis = SimpleNamespace(create_async_executor=create_async_executor)
+    sql_redis = SimpleNamespace(
+        create_async_executor=AsyncMock(side_effect=create_async_executor)
+    )
     query = SQLQuery("SELECT * FROM idx")
 
     async def race():
@@ -517,6 +519,9 @@ def test_async_search_index_reconnects_on_a_second_event_loop():
         asyncio.run(race())
 
     assert len(created) == 2, "each loop should get exactly one client"
+    assert (
+        sql_redis.create_async_executor.await_count == 2
+    ), "each loop should create exactly one SQL executor"
 
 
 def test_sql_query_uses_connection_factory_for_redis_url():
