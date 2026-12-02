@@ -746,8 +746,9 @@ class Num(FilterField):
 _PHRASE_ESCAPABLE = frozenset(" !#$%&'()*+,-./:;<=>?@[\\]^`{|}~")
 
 # Control characters, which the indexer drops from a term. The tab separates
-# terms instead, so it is left alone unless escaped.
-_PHRASE_DROPPED = frozenset(map(chr, [*range(0x09), *range(0x0A, 0x20), 0x7F]))
+# terms instead, so it is left alone unless escaped, and NUL ends the indexed
+# text altogether, so a value holding one is refused rather than rendered.
+_PHRASE_DROPPED = frozenset(map(chr, [*range(0x01, 0x09), *range(0x0A, 0x20), 0x7F]))
 
 # What the indexer drops together with the backslash escaping it.
 _PHRASE_UNESCAPED = _PHRASE_DROPPED | {"\t"}
@@ -785,8 +786,13 @@ def _phrase_value(value: str) -> str:
     Raises:
         ValueError: If `value` leaves no term, such as one of nothing but
             separators, since the phrase would then match no document with
-            `==` and every document with `!=`.
+            `==` and every document with `!=`. Also if it holds a NUL, since
+            the indexer stops reading a document's text there, so no phrase
+            matches what a document holding that value stored.
     """
+    if "\x00" in value:
+        raise ValueError(f"Text value {value!r} holds a NUL, which cannot be matched")
+
     body = []
     position = 0
     while position < len(value):
@@ -828,8 +834,10 @@ class Text(FilterField):
         ``_`` or before another escaped backslash, cannot be matched this way.
         A value that leaves no term, such as one of nothing but punctuation or
         whitespace, raises ``ValueError``, since it could match no document
-        with ``==`` and would match every document with ``!=``. Stopwords are
-        not checked, as they depend on the index. ``%`` is the pattern
+        with ``==`` and would match every document with ``!=``. So does a
+        value holding a NUL, because the indexer stops reading text there.
+        Stopwords are not checked, as they depend on the index. ``%`` is the
+        pattern
         operator and interpolates its value untouched.
 
         An empty string raises ``ValueError``; pass ``None`` for no constraint.

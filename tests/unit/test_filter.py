@@ -349,7 +349,7 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
         # Control characters go, escaped or not, and so does an escaped tab. A
         # bare `$` separates terms as the indexer did, though the parser would
         # keep it inside one.
-        ("__eq__", "a\nb\\\x01c\\\td\x00", '@text_field:("abcd")'),
+        ("__eq__", "a\nb\\\x01c\\\td\x7f", '@text_field:("abcd")'),
         ("__eq__", "a\tb $1 \\$2", '@text_field:("a\tb  1 \\$2")'),
         # Everything else survives untouched. Replacing any of it would ask for a
         # term no document stored -- a silent zero-hit failure. This row fails if
@@ -403,6 +403,16 @@ def test_text_phrase_value_without_a_term_is_refused(value):
 
     # Refused before it is stored, so the field still renders.
     assert str(field) == "*"
+
+
+@pytest.mark.parametrize("operation", ["__eq__", "__ne__"])
+@pytest.mark.parametrize("value", ["hello\x00world", "hello\\\x00world"])
+def test_text_phrase_value_with_a_nul_is_refused(operation, value):
+    # The indexer stops reading a document's text at a NUL, so dropping it
+    # would match an unrelated `helloworld` with `==`, and keep the document
+    # holding this value with `!=`.
+    with pytest.raises(ValueError, match="NUL"):
+        getattr(Text("text_field"), operation)(value)
 
 
 def test_text_subclass_inherits_containment_for_a_new_quoted_operator():
