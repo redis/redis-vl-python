@@ -26,10 +26,10 @@ from redisvl.query import CountQuery, FilterQuery, RangeQuery
 from redisvl.query.filter import Tag
 from redisvl.utils.log import get_logger
 from redisvl.utils.utils import (
-    cosine_distance_bound,
+    MAX_COSINE_DISTANCE,
     deprecated_argument,
     serialize,
-    validate_cosine_distance_threshold,
+    validate_distance_threshold,
     validate_vector_dims,
 )
 from redisvl.utils.vectorize import BaseVectorizer, HFTextVectorizer
@@ -78,8 +78,10 @@ class SemanticMessageHistory(BaseMessageHistory):
                 required. Data already stored under the fallback only matches queries
                 embedded with that same model.
             distance_threshold (float): The maximum semantic distance to be
-                included in the context, in Redis COSINE units [0-2]. Defaults
-                to 0.3.
+                included in the context, in Redis COSINE units [0-2]. The threshold is compared with the
+                distance Redis reports, which on FLOAT16 and BFLOAT16 vectors can
+                fall a little outside [0-2], so 0 and 2 are not exact at the edges.
+                Defaults to 0.3.
             redis_client (Optional[Redis]): A Redis client instance. Defaults to
                 None.
             redis_url (str, optional): The redis url. Defaults to redis://localhost:6379.
@@ -89,7 +91,8 @@ class SemanticMessageHistory(BaseMessageHistory):
                 the semantic message index. Defaults to false.
             create_index (bool): Whether RedisVL creates and validates the index.
                 When False the constructor issues no index command at all: the
-                index must already exist with a compatible schema, and a live
+                index must already exist with a compatible schema, including a
+                COSINE vector field, since thresholds are COSINE distances, and a live
                 index whose prefix or storage type differs is not detected --
                 which produces empty results rather than an error. See
                 :class:`~redisvl.extensions.cache.llm.SemanticCache` for a worked
@@ -110,7 +113,9 @@ class SemanticMessageHistory(BaseMessageHistory):
         if not create_index and overwrite:
             raise ValueError(CREATE_INDEX_OVERWRITE_CONFLICT)
         # Refuse a bad threshold before loading the default vectorizer.
-        validate_cosine_distance_threshold(distance_threshold)
+        validate_distance_threshold(
+            distance_threshold, max_distance=MAX_COSINE_DISTANCE
+        )
 
         super().__init__(name, session_tag)
 
@@ -316,7 +321,9 @@ class SemanticMessageHistory(BaseMessageHistory):
         if distance_threshold is None:
             distance_threshold = self._distance_threshold
         else:
-            distance_threshold = validate_cosine_distance_threshold(distance_threshold)
+            distance_threshold = validate_distance_threshold(
+                distance_threshold, max_distance=MAX_COSINE_DISTANCE
+            )
 
         if top_k == 0:
             return []
@@ -357,7 +364,7 @@ class SemanticMessageHistory(BaseMessageHistory):
             vector=self._vectorizer.embed(prompt),
             vector_field_name=MESSAGE_VECTOR_FIELD_NAME,
             return_fields=return_fields,
-            distance_threshold=cosine_distance_bound(distance_threshold),
+            distance_threshold=distance_threshold,
             num_results=top_k,
             return_score=True,
             filter_expression=filter_expression,
@@ -472,7 +479,9 @@ class SemanticMessageHistory(BaseMessageHistory):
             ValueError: If the threshold is not between 0 and 2 (Redis COSINE
                 distance), or is NaN.
         """
-        self._distance_threshold = validate_cosine_distance_threshold(threshold)
+        self._distance_threshold = validate_distance_threshold(
+            threshold, max_distance=MAX_COSINE_DISTANCE
+        )
 
     def store(self, prompt: str, response: str, session_tag: str | None = None) -> None:
         """Insert a prompt:response pair into the message history. A timestamp

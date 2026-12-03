@@ -40,10 +40,12 @@ from redisvl.redis.utils import (
     cluster_search,
     convert_bytes,
     make_dict,
+    to_aggregate_result,
+    to_hybrid_result,
     to_search_result,
 )
 from redisvl.types import AsyncRedisClient, SyncRedisClient, SyncRedisCluster
-from redisvl.utils.utils import deprecated_argument, sync_wrapper
+from redisvl.utils.utils import LoopLocal, deprecated_argument, sync_wrapper
 
 if TYPE_CHECKING:
     from redis.commands.search.aggregation import AggregateResult
@@ -52,7 +54,7 @@ if TYPE_CHECKING:
     from redisvl.query.query import BaseQuery
 
 from redis.client import NEVER_DECODE
-from redis.commands.search.aggregation import AggregateRequest, Cursor
+from redis.commands.search.aggregation import AggregateRequest
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
 
@@ -1065,6 +1067,40 @@ class SearchIndex(BaseSearchIndex):
             self.__redis_client.close()
         self.__redis_client = None
 
+    def _to_async(self) -> "AsyncSearchIndex":
+        """Build an AsyncSearchIndex over the same Redis index.
+
+        An index that manages its own connection builds the copy from the
+        same address, its URL or the ``REDIS_URL`` environment variable, so
+        URL-only setups such as Sentinel keep working. Otherwise the sync
+        client is converted with ``RedisConnectionFactory.sync_to_async_redis``.
+        Either way the new index owns a fresh client and shares this index's
+        schema object; the caller must ``disconnect()`` it.
+
+        Raises:
+            ValueError: If the client cannot be converted (see
+                ``sync_to_async_redis``).
+        """
+        if self._owns_redis_client and (
+            self._redis_url or not self._client_was_injected
+        ):
+            return AsyncSearchIndex(
+                schema=self.schema,
+                redis_url=self._redis_url,
+                connection_kwargs=self._connection_kwargs or None,
+                validate_on_load=self._validate_on_load,
+                lib_name=self._lib_name,
+            )
+        return AsyncSearchIndex(
+            schema=self.schema,
+            redis_client=RedisConnectionFactory.sync_to_async_redis(
+                self._redis_client  # type: ignore[arg-type]
+            ),
+            owns_client=True,
+            validate_on_load=self._validate_on_load,
+            lib_name=self._lib_name,
+        )
+
     @classmethod
     def from_existing(
         cls,
@@ -1830,18 +1866,22 @@ class SearchIndex(BaseSearchIndex):
         cid = 0
         seen: set[str] = set()
         try:
-            result = ft.aggregate(request)
+            result = to_aggregate_result(ft.aggregate(request), request)
             while True:
                 # Capture the cursor id BEFORE parsing rows, so the finally
                 # block can release the cursor even if row parsing raises.
                 # A cursor id of 0 signals the server has released the cursor.
                 cid = result.cursor.cid if result.cursor else 0
-                keys = _dedupe_keys((_agg_row_to_key(row) for row in result.rows), seen)
+                # Expired matched documents produce an empty row with no __key.
+                keys = _dedupe_keys(
+                    (_agg_row_to_key(row) for row in result.rows if row), seen
+                )
                 if keys:
                     yield keys
-                if not cid:
+                if not cid or result.cursor is None:
                     break
-                result = ft.aggregate(Cursor(cid))
+                cursor = result.cursor
+                result = to_aggregate_result(ft.aggregate(cursor), cursor)
         except redis.exceptions.RedisError as e:
             raise RedisSearchError(
                 f"Error while iterating documents by filter: {str(e)}"
@@ -2011,10 +2051,12 @@ class SearchIndex(BaseSearchIndex):
         Returns:
             Result: Raw Redis aggregation results.
         """
+        request = args[0] if args else kwargs.get("query")
         try:
-            return self._redis_client.ft(self.schema.index.name).aggregate(
+            raw = self._redis_client.ft(self.schema.index.name).aggregate(
                 *args, **kwargs
             )
+            return to_aggregate_result(raw, request)
         except redis.exceptions.RedisError as e:
             if "CROSSSLOT" in str(e):
                 raise RedisSearchError(
@@ -2180,7 +2222,8 @@ class SearchIndex(BaseSearchIndex):
             params_substitution=query.params,  # type: ignore[arg-type]
             **kwargs,
         )  # type: ignore
-        return _convert_and_drop_empty_rows(results.results, "hybrid")  # type: ignore[union-attr]
+        normalized = to_hybrid_result(results, query)
+        return _convert_and_drop_empty_rows(normalized.results, "hybrid")  # type: ignore[union-attr]
 
     def batch_query(
         self, queries: Sequence[BaseQuery], batch_size: int = 10
@@ -2503,8 +2546,12 @@ class AsyncSearchIndex(BaseSearchIndex):
         self._redis_client = redis_client
         self._redis_url = redis_url
         self._connection_kwargs = connection_kwargs or {}
-        self._lock = asyncio.Lock()
+        # Guard lazy client and SQL executor creation, which suspend on an
+        # await. Loop-local so a reconnect after disconnect() works on a new
+        # event loop.
+        self._lock = LoopLocal(asyncio.Lock)
         self._sql_executors: dict[str, Any] = {}
+        self._sql_executors_lock = LoopLocal(asyncio.Lock)
 
         self._validated_client = kwargs.pop("_client_validated", False)
         # Must be assigned before _register_client_finalizer, which gates on
@@ -2625,7 +2672,7 @@ class AsyncSearchIndex(BaseSearchIndex):
                     "Build a new index, or pass redis_url so the index can "
                     "manage its own connection."
                 )
-            async with self._lock:
+            async with self._lock.get():
                 # Double-check to protect against concurrent access
                 if self._redis_client is None:
                     # Pass lib_name to connection factory
@@ -3174,18 +3221,24 @@ class AsyncSearchIndex(BaseSearchIndex):
         cid = 0
         seen: set[str] = set()
         try:
-            result = await ft.aggregate(request)  # type: ignore[arg-type]
+            result = to_aggregate_result(
+                await ft.aggregate(request), request  # type: ignore[arg-type]
+            )
             while True:
                 # Capture the cursor id BEFORE parsing rows, so the finally
                 # block can release the cursor even if row parsing raises.
                 # A cursor id of 0 signals the server has released the cursor.
                 cid = result.cursor.cid if result.cursor else 0
-                keys = _dedupe_keys((_agg_row_to_key(row) for row in result.rows), seen)
+                # Expired matched documents produce an empty row with no __key.
+                keys = _dedupe_keys(
+                    (_agg_row_to_key(row) for row in result.rows if row), seen
+                )
                 if keys:
                     yield keys
-                if not cid:
+                if not cid or result.cursor is None:
                     break
-                result = await ft.aggregate(Cursor(cid))
+                cursor = result.cursor
+                result = to_aggregate_result(await ft.aggregate(cursor), cursor)
         except redis.exceptions.RedisError as e:
             raise RedisSearchError(
                 f"Error while iterating documents by filter: {str(e)}"
@@ -3343,9 +3396,11 @@ class AsyncSearchIndex(BaseSearchIndex):
         Returns:
             Result: Raw Redis aggregation results.
         """
+        request = args[0] if args else kwargs.get("query")
         client = await self._get_client()
         try:
-            return await client.ft(self.schema.index.name).aggregate(*args, **kwargs)
+            raw = await client.ft(self.schema.index.name).aggregate(*args, **kwargs)
+            return to_aggregate_result(raw, request)
         except redis.exceptions.RedisError as e:
             if "CROSSSLOT" in str(e):
                 raise RedisSearchError(
@@ -3521,7 +3576,8 @@ class AsyncSearchIndex(BaseSearchIndex):
             params_substitution=query.params,  # type: ignore[arg-type]
             **kwargs,
         )  # type: ignore
-        return _convert_and_drop_empty_rows(results.results, "hybrid")  # type: ignore[union-attr]
+        normalized = to_hybrid_result(results, query)
+        return _convert_and_drop_empty_rows(normalized.results, "hybrid")  # type: ignore[union-attr]
 
     async def batch_query(
         self, queries: list[BaseQuery], batch_size: int = 10
@@ -3577,16 +3633,7 @@ class AsyncSearchIndex(BaseSearchIndex):
         sql_redis_options = _get_sql_redis_options(sql_query)
         cache_key = _sql_executor_cache_key(sql_redis_options)
 
-        sql_executors_lock = getattr(self, "_sql_executors_lock", None)
-        if sql_executors_lock is None:
-            sql_executors_lock = asyncio.Lock()
-            existing_sql_executors_lock = getattr(self, "_sql_executors_lock", None)
-            if existing_sql_executors_lock is None:
-                self._sql_executors_lock = sql_executors_lock
-            else:
-                sql_executors_lock = existing_sql_executors_lock
-
-        async with sql_executors_lock:
+        async with self._sql_executors_lock.get():
             executor = self._sql_executors.get(cache_key)
             if executor is None:
                 executor = await create_async_executor(client, **sql_redis_options)

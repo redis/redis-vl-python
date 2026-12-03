@@ -31,7 +31,6 @@ from redisvl.redis.utils import convert_bytes, hashify, make_dict
 from redisvl.types import SyncRedisClient
 from redisvl.utils.log import get_logger
 from redisvl.utils.utils import (
-    cosine_distance_bound,
     deprecated_argument,
     match_pattern,
     model_to_dict,
@@ -102,8 +101,9 @@ class SemanticRouter(BaseModel):
                 for the redis client. Defaults to empty {}.
             create_index (bool, optional): Whether RedisVL creates and validates
                 the index. When False the constructor issues no index command at
-                all and writes nothing: the index must already exist, already
-                hold the reference vectors for ``routes``, and already have its
+                all and writes nothing: the index must already exist with a
+                COSINE vector field, since route thresholds are COSINE distances,
+                already hold the reference vectors for ``routes``, and already have its
                 stored config, since none of that is written or verified.
                 ``routes`` must match what is indexed, because each route's
                 distance threshold is applied from this local list -- and
@@ -442,19 +442,11 @@ class SemanticRouter(BaseModel):
             name=route_dict["route_name"], distance=float(route_dict["distance"])
         )
 
-    def _distance_threshold_filter(
-        self, aggregation_method: DistanceAggregationMethod
-    ) -> str:
+    def _distance_threshold_filter(self) -> str:
         """Apply distance threshold on a route by route basis."""
         filter = ""
         for i, route in enumerate(self.routes):
-            # A min or avg never exceeds one reference's distance, so it gets the
-            # same rounding allowance at 2; a sum can legitimately pass 2.
-            if aggregation_method == DistanceAggregationMethod.sum:
-                bound = route.distance_threshold
-            else:
-                bound = cosine_distance_bound(route.distance_threshold)
-            filter_str = f"(@route_name == '{route.name}' && @distance <= {bound})"
+            filter_str = f"(@route_name == '{route.name}' && @distance <= {route.distance_threshold})"
             if i > 0:
                 filter += " || "
             filter += filter_str
@@ -487,7 +479,7 @@ class SemanticRouter(BaseModel):
                 "@route_name",  # type: ignore
                 aggregation_func("vector_distance").alias("distance"),
             )
-            .filter(self._distance_threshold_filter(aggregation_method))
+            .filter(self._distance_threshold_filter())
             .sort_by("@distance", max=max_k)  # type: ignore
             .dialect(2)
         )
@@ -534,7 +526,7 @@ class SemanticRouter(BaseModel):
         vector_range_query = VectorRangeQuery(
             vector=vector,
             vector_field_name=ROUTE_VECTOR_FIELD_NAME,
-            distance_threshold=cosine_distance_bound(float(distance_threshold)),
+            distance_threshold=float(distance_threshold),
             return_fields=["route_name"],
         )
 
@@ -590,22 +582,7 @@ class SemanticRouter(BaseModel):
     def _get_async_index(self) -> AsyncSearchIndex:
         """Lazily construct the async search index over the same Redis index."""
         if self._aindex is None:
-            index = self._index
-            if index._owns_redis_client and index._redis_url:
-                self._aindex = AsyncSearchIndex(
-                    schema=index.schema,
-                    redis_url=index._redis_url,
-                    connection_kwargs=index._connection_kwargs or None,
-                    lib_name=index._lib_name,
-                )
-            else:
-                self._aindex = AsyncSearchIndex(
-                    schema=index.schema,
-                    redis_client=RedisConnectionFactory.sync_to_async_redis(
-                        index._redis_client  # type: ignore[arg-type]
-                    ),
-                    owns_client=True,
-                )
+            self._aindex = self._index._to_async()
         return self._aindex
 
     @property

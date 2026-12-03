@@ -13,9 +13,10 @@ from redisvl.extensions.cache.llm.schema import CacheHit
 from redisvl.query.filter import FilterExpression
 from redisvl.utils.log import get_logger
 from redisvl.utils.utils import (
+    MAX_COSINE_DISTANCE,
     denorm_cosine_distance,
     norm_cosine_distance,
-    validate_cosine_distance_threshold,
+    validate_distance_threshold,
 )
 
 logger = get_logger(__name__)
@@ -192,11 +193,11 @@ class LangCacheSemanticCache(BaseLLMCache):
             return None
         if self._distance_scale == "redis":
             return norm_cosine_distance(
-                validate_cosine_distance_threshold(distance_threshold)
+                validate_distance_threshold(
+                    distance_threshold, max_distance=MAX_COSINE_DISTANCE
+                )
             )
-        return 1.0 - validate_cosine_distance_threshold(
-            distance_threshold, max_distance=1
-        )
+        return 1.0 - validate_distance_threshold(distance_threshold, max_distance=1)
 
     def _build_search_kwargs(
         self,
