@@ -7,7 +7,7 @@ from redisvl.query.filter import FilterExpression, intersect_with_filter, render
 from redisvl.redis.utils import array_to_buffer
 from redisvl.utils.full_text_query_helper import FullTextQueryHelper
 from redisvl.utils.log import get_logger
-from redisvl.utils.utils import denorm_cosine_distance
+from redisvl.utils.utils import denorm_cosine_distance, validate_distance_threshold
 
 logger = get_logger(__name__)
 
@@ -991,13 +991,14 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
             distance_threshold (float): Vector distance threshold.
 
         Raises:
-            TypeError: If distance_threshold is not a float or int
-            ValueError: If distance_threshold is negative
+            TypeError: If distance_threshold is not a real number, or is a bool
+            ValueError: If distance_threshold is negative or NaN, or above 1
+                when normalize_vector_distance is True
         """
-        if not isinstance(distance_threshold, (float, int)):
-            raise TypeError("distance_threshold must be of type float or int")
-        if distance_threshold < 0:
-            raise ValueError("distance_threshold must be non-negative")
+        # No upper bound: the query serves L2 and IP indexes as well as COSINE.
+        distance_threshold = validate_distance_threshold(
+            distance_threshold, max_distance=None
+        )
         if self._normalize_vector_distance:
             if distance_threshold > 1:
                 raise ValueError(
