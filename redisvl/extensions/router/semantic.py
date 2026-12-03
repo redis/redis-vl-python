@@ -5,7 +5,7 @@ import redis.commands.search.reducers as reducers
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
 from redis.commands.search.aggregation import AggregateRequest, AggregateResult, Reducer
-from redis.exceptions import ResponseError
+from redis.exceptions import NoPermissionError, ResponseError
 
 from redisvl.exceptions import PartialDeletionError
 from redisvl.extensions.constants import (
@@ -98,7 +98,9 @@ class SemanticRouter(BaseModel):
                 distance threshold is applied from this local list -- and
                 :meth:`add_route` rewrites the stored config from that same list,
                 so attaching with a partial set and then adding a route
-                truncates the config every other client reads. See
+                truncates the config every other client reads. The same holds
+                for :meth:`remove_route`, :meth:`update_route_thresholds` and
+                :meth:`update_routing_config`, which all save the config. See
                 :class:`~redisvl.extensions.cache.llm.SemanticCache` for a worked
                 example of the flag, and :doc:`/user_guide/installation` for the
                 ACL details. Defaults to True.
@@ -313,11 +315,19 @@ class SemanticRouter(BaseModel):
         return {route.name: route.distance_threshold for route in self.routes}
 
     def update_routing_config(self, routing_config: RoutingConfig):
-        """Update the routing configuration.
+        """Update the routing configuration and save it to Redis.
+
+        The stored config is written before the change is applied. If the
+        credential may not write it, a warning is logged and the change
+        applies to this router only; any other error leaves this router
+        unchanged.
 
         Args:
             routing_config (RoutingConfig): The new routing configuration.
         """
+        config = self.to_dict()
+        config["routing_config"] = model_to_dict(routing_config)
+        self._save_updated_config(config)
         self.routing_config = routing_config
 
     def update_route_thresholds(self, route_thresholds: dict[str, float]):
@@ -325,7 +335,13 @@ class SemanticRouter(BaseModel):
 
         Thresholds follow the same rule as :class:`Route`: a real number in
         (0, 2]. Every value is checked before any is applied, so an invalid
-        one leaves all thresholds unchanged.
+        one leaves all thresholds unchanged. Names that match no route are
+        logged and skipped.
+
+        The stored config is written before the thresholds are applied. If the
+        credential may not write it, a warning is logged and the thresholds
+        apply to this router only; any other error leaves this router
+        unchanged.
 
         Args:
             route_thresholds (Dict[str, float]): Dictionary of route names and their distance thresholds.
@@ -333,11 +349,23 @@ class SemanticRouter(BaseModel):
         Raises:
             pydantic.ValidationError: If any threshold is not a real number in (0, 2].
         """
-        for threshold in route_thresholds.values():
-            _DISTANCE_THRESHOLD_ADAPTER.validate_python(threshold)
+        thresholds = {
+            name: _DISTANCE_THRESHOLD_ADAPTER.validate_python(threshold)
+            for name, threshold in route_thresholds.items()
+        }
+        unknown = set(thresholds) - set(self.route_names)
+        if unknown:
+            logger.warning(
+                f"Routes {sorted(unknown)} are not found in the SemanticRouter"
+            )
+        config = self.to_dict()
+        for route_data in config["routes"]:
+            if route_data["name"] in thresholds:
+                route_data["distance_threshold"] = thresholds[route_data["name"]]
+        self._save_updated_config(config)
         for route in self.routes:
-            if route.name in route_thresholds:
-                route.distance_threshold = route_thresholds[route.name]
+            if route.name in thresholds:
+                route.distance_threshold = thresholds[route.name]
 
     @staticmethod
     def _route_ref_key(index: SearchIndex, route_name: str, reference_hash: str) -> str:
@@ -1276,8 +1304,24 @@ class SemanticRouter(BaseModel):
 
         return deleted
 
-    def _update_router_state(self) -> None:
-        """Update the router configuration in Redis."""
-        self._index._redis_client.json().set(
-            f"{self.name}:route_config", f".", self.to_dict()
-        )
+    def _update_router_state(self, config: dict[str, Any] | None = None) -> None:
+        """Update the router configuration in Redis.
+
+        Args:
+            config: The config to store. Defaults to this router's current
+                :meth:`to_dict`; pass one to save a change before applying it.
+        """
+        if config is None:
+            config = self.to_dict()
+        self._index._redis_client.json().set(f"{self.name}:route_config", f".", config)
+
+    def _save_updated_config(self, config: dict[str, Any]) -> None:
+        """Save a config update, warning instead of failing on a read-only credential."""
+        try:
+            self._update_router_state(config)
+        except NoPermissionError:
+            logger.warning(
+                f"No permission to write {self.name}:route_config; the change "
+                f"applies to this process only, and from_existing() will still "
+                f"load the old values."
+            )
