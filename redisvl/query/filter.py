@@ -937,7 +937,8 @@ class FilterExpression:
         where it narrows the result to nothing, and dropped from a ``|``, where
         the other operand already is the result. ``*`` (from ``None``, or
         ``!=`` an empty collection) constrains nothing and is elided from both
-        operators, so ``None | (Tag("g") == [])`` still matches nothing.
+        operators, so ``(Tag("f") == None) | (Tag("g") == [])`` still matches
+        nothing.
 
     Note:
         Filter expressions are typically not called directly. Instead they are
