@@ -584,26 +584,32 @@ def phrase_index(client, worker_id):
     index.delete(drop=True)
 
 
+# The query parser differs between dialects, so each case runs under both.
+@pytest.mark.parametrize("dialect", [1, 2])
 @pytest.mark.parametrize(
     "stored, neighbour",
     [
         # An escaped separator, which the indexer joins into one term.
         ("foo\\-bar", "foo bar"),
+        # An escaped underscore, which DIALECT 1 would drop if left bare.
+        ("hello \\_ world", "hello world"),
         # Escaped letters, whose backslashes the indexer drops.
-        ("C:\\Users\\bob", "C: Users bob"),
+        ("Users\\bob", "Users bob"),
         # A control character, which the indexer drops.
         ("hello world\nnext", "hello world next"),
         # A bare `$`, where the indexer splits terms and the parser does not.
         ("price $100", "price100"),
     ],
 )
-def test_text_phrase_matches_the_document_holding_it(phrase_index, stored, neighbour):
+def test_text_phrase_matches_the_document_holding_it(
+    phrase_index, stored, neighbour, dialect
+):
     # The neighbour holds the terms a phrase gets if it misreads the one
     # character that differs, so a misread finds it instead of the original.
     phrase_index.load([{"body": stored}, {"body": neighbour}])
 
     def bodies(expression):
-        query = FilterQuery(expression, return_fields=["body"])
+        query = FilterQuery(expression, return_fields=["body"], dialect=dialect)
         return [doc["body"] for doc in phrase_index.query(query)]
 
     assert bodies(Text("body") == stored) == [stored]

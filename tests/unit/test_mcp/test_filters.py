@@ -431,6 +431,8 @@ def test_merge_locked_filter_returns_each_side_unchanged_when_the_other_is_absen
         # end. Unbounded it reads this as a union hidden in the range and
         # refuses, and it costs the whole remaining string on every `[`.
         ("pipe after a range span", "(@rating:[4 5] | @category:{sports})"),
+        # `Text` keeps an escaped underscore, so the phrase scan must accept it.
+        ("escaped underscore in a phrase", '@content:("hello \\_ world")'),
     ],
 )
 def test_merge_locked_filter_accepts_a_legitimate_rendering(label, rendered):

@@ -739,11 +739,13 @@ class Num(FilterField):
 
 # The characters a backslash may escape inside a quoted phrase: the term
 # separators, whose escape the query parser and the indexer both read as joining
-# the character into the term, and the backslash itself. The quote is left out
-# because escaping one is what moves a phrase's end, and the tab because the
+# the character into the term, and the backslash itself. The underscore is not
+# a separator, but its escape stays too: the indexer keeps it in the term, and
+# under DIALECT 1 the parser drops a bare `_` from a phrase. The quote is left
+# out because escaping one is what moves a phrase's end, and the tab because the
 # indexer drops an escaped tab. The MCP filter backstop accepts a phrase only if
 # its escapes come from this set, so the two must change together.
-_PHRASE_ESCAPABLE = frozenset(" !#$%&'()*+,-./:;<=>?@[\\]^`{|}~")
+_PHRASE_ESCAPABLE = frozenset(" !#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 # Control characters, which the indexer drops from a term. The tab separates
 # terms instead, so it is left alone unless escaped, and NUL ends the indexed
@@ -755,7 +757,7 @@ _PHRASE_UNESCAPED = _PHRASE_DROPPED | {"\t"}
 
 # What the indexer splits terms at, among the characters a rendered phrase body
 # can still hold unescaped.
-_TERM_SEPARATORS = (_PHRASE_ESCAPABLE - {"\\"}) | {"\t"}
+_TERM_SEPARATORS = (_PHRASE_ESCAPABLE - {"\\", "_"}) | {"\t"}
 
 
 def _phrase_value(value: str) -> str:
