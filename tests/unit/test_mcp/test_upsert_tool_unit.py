@@ -455,6 +455,20 @@ async def test_upsert_records_validates_non_vector_fields_before_embedding():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("value", [b"binary", bytearray(b"binary")])
+async def test_upsert_records_loads_binary_hash_values(value):
+    server = FakeServer(storage_type="hash", skip_embedding_if_present=True)
+
+    await upsert_records(
+        server,
+        records=[{"id": "doc-1", "content": "doc", "extra": value}],
+        id_field="id",
+    )
+
+    assert server.index.load_calls[0]["data"][0]["extra"] == value
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("value", [None, {"nested": 1}])
 async def test_upsert_records_rejects_non_scalar_hash_values_before_load(value):
     server = FakeServer(storage_type="hash")

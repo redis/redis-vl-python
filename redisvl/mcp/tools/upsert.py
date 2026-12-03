@@ -4,6 +4,7 @@ from copy import deepcopy
 from typing import Any
 
 from redisvl.exceptions import RedisVLError
+from redisvl.index.storage import HashStorage
 from redisvl.mcp.auth import ensure_write_scope
 from redisvl.mcp.errors import (
     MCPErrorCode,
@@ -247,17 +248,15 @@ def _prepare_record_for_storage(
             prepared[vector_field_name],
             _vector_dtype(rt),
         )
-    # A hash stores only scalars. Rejecting anything else here, before load,
-    # makes it the caller's invalid_request rather than a TypeError that load
-    # raises while it builds the write pipeline.
-    for field_name, value in prepared.items():
-        if not isinstance(value, (bytes, str, int, float)):
-            raise RedisVLMCPError(
-                f"field '{field_name}' must be a string or a number on a hash "
-                f"index, not {type(value).__name__}",
-                code=MCPErrorCode.INVALID_REQUEST,
-                retryable=False,
-            )
+    # Run the storage's own encodability check now, before load, so a value a
+    # hash cannot hold is the caller's invalid_request rather than a TypeError
+    # that load raises while it builds the write pipeline.
+    try:
+        HashStorage._mapping(prepared)
+    except TypeError as exc:
+        raise RedisVLMCPError(
+            str(exc), code=MCPErrorCode.INVALID_REQUEST, retryable=False
+        ) from exc
     return prepared
 
 
