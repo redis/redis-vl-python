@@ -92,7 +92,7 @@ def test_route_threshold_assignment_is_validated():
 def test_update_route_thresholds_applies_nothing_when_any_value_is_invalid():
     from redisvl.extensions.router.semantic import SemanticRouter
 
-    # update_route_thresholds touches only `routes`, so skip the index setup;
+    # Validation fails before the config is saved, so skip the index setup;
     # vectorizer=None keeps model_construct from loading the default model.
     router = SemanticRouter.model_construct(
         routes=[
@@ -198,3 +198,9 @@ def test_routing_config_invalid_max_k():
     with pytest.raises(ValidationError) as excinfo:
         RoutingConfig(max_k=0)
     assert "Input should be greater than 0" in str(excinfo.value)
+
+
+def test_threshold_update_naming_no_route_writes_nothing():
+    router = _router_whose_config_save_raises(ConnectionError("down"))
+    router.update_route_thresholds({"nope": 0.4})
+    assert router.route_thresholds == {"greeting": 0.5}

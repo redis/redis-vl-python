@@ -131,7 +131,7 @@ def test_update_routing_config(semantic_router, client):
 
 
 def test_update_route_thresholds_survives_from_existing(semantic_router, client):
-    semantic_router.update_route_thresholds({"greeting": 0.7})
+    semantic_router.update_route_thresholds({"greeting": 0.7, "nope": 0.1})
     reloaded = SemanticRouter.from_existing(
         name=semantic_router.name, redis_client=client
     )

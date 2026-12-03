@@ -317,13 +317,17 @@ class SemanticRouter(BaseModel):
     def update_routing_config(self, routing_config: RoutingConfig):
         """Update the routing configuration and save it to Redis.
 
-        The stored config is written before the change is applied. If the
-        credential may not write it, a warning is logged and the change
-        applies to this router only; any other error leaves this router
-        unchanged.
+        The stored config is written before the change is applied. If Redis
+        refuses the write with ``NoPermissionError``, a warning is logged and
+        the change applies to this router object only. Any other Redis error
+        is raised and this router is left unchanged.
 
         Args:
             routing_config (RoutingConfig): The new routing configuration.
+
+        Raises:
+            redis.exceptions.RedisError: If saving the config fails for a
+                reason other than a missing permission.
         """
         config = self.to_dict()
         config["routing_config"] = model_to_dict(routing_config)
@@ -338,16 +342,19 @@ class SemanticRouter(BaseModel):
         one leaves all thresholds unchanged. Names that match no route are
         logged and skipped.
 
-        The stored config is written before the thresholds are applied. If the
-        credential may not write it, a warning is logged and the thresholds
-        apply to this router only; any other error leaves this router
-        unchanged.
+        The stored config is written before the thresholds are applied. If
+        Redis refuses the write with ``NoPermissionError``, a warning is
+        logged and the thresholds apply to this router object only. Any other
+        Redis error is raised and this router is left unchanged. A call that
+        names no existing route writes nothing.
 
         Args:
             route_thresholds (Dict[str, float]): Dictionary of route names and their distance thresholds.
 
         Raises:
             pydantic.ValidationError: If any threshold is not a real number in (0, 2].
+            redis.exceptions.RedisError: If saving the config fails for a
+                reason other than a missing permission.
         """
         thresholds = {
             name: _DISTANCE_THRESHOLD_ADAPTER.validate_python(threshold)
@@ -358,6 +365,8 @@ class SemanticRouter(BaseModel):
             logger.warning(
                 f"Routes {sorted(unknown)} are not found in the SemanticRouter"
             )
+        if unknown == set(thresholds):
+            return
         config = self.to_dict()
         for route_data in config["routes"]:
             if route_data["name"] in thresholds:
@@ -1322,6 +1331,6 @@ class SemanticRouter(BaseModel):
         except NoPermissionError:
             logger.warning(
                 f"No permission to write {self.name}:route_config; the change "
-                f"applies to this process only, and from_existing() will still "
-                f"load the old values."
+                f"applies only to this router in this process, and "
+                f"from_existing() will still load the old values."
             )
