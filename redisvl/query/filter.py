@@ -773,9 +773,13 @@ def _phrase_value(value: str) -> str:
       escaped tab.
     - Any other backslash goes, as the indexer dropped it where the parser
       would keep it (`C:\\Users\\bob` indexes `usersbob`).
-    - A `"` or a bare `$` becomes a space: the indexer separated terms at each,
-      where the parser would end the phrase at a quote and keep a `$` inside
-      the term.
+    - A `"` or any other bare term separator becomes a space. The indexer
+      split terms at each, so the phrase asks for the same terms, while the
+      parser would misread some: it ends the phrase at a quote, keeps a `$`
+      inside the term, and under DIALECT 1 rejects `:`, `@`, `-` and a dozen
+      more as syntax.
+    - A bare `_` is escaped, since DIALECT 1 drops a bare one from a phrase
+      while the indexer kept it in the term.
 
     Some stored text stays out of reach. An escaped quote cannot be carried,
     and the parser reads an escaped backslash differently from the indexer:
@@ -806,8 +810,10 @@ def _phrase_value(value: str) -> str:
             if following in _PHRASE_ESCAPABLE or following in _PHRASE_UNESCAPED:
                 position += 2
                 continue
-        elif character in '"$':
+        elif character == '"' or character in _TERM_SEPARATORS:
             body.append(" ")
+        elif character == "_":
+            body.append("\\_")
         elif character not in _PHRASE_DROPPED:
             body.append(character)
         position += 1
@@ -829,18 +835,20 @@ class Text(FilterField):
 
     Note:
         ``==`` and ``!=`` match the value as a literal phrase, read the way
-        the document's own text was indexed: a ``"`` separates terms, and a
-        ``\\`` joins what follows it into the term, so ``C:\\Users\\bob`` and
-        ``foo\\-bar`` each match a document holding that text. Stored text
-        with an escaped quote (``\\"``), or with an escaped backslash before
-        ``_`` or before another escaped backslash, cannot be matched this way.
-        A value that leaves no term, such as one of nothing but punctuation or
-        whitespace, raises ``ValueError``, since it could match no document
-        with ``==`` and would match every document with ``!=``. So does a
-        value holding a NUL, because the indexer stops reading text there.
-        Stopwords are not checked, as they depend on the index. ``%`` is the
-        pattern
-        operator and interpolates its value untouched.
+        the document's own text was indexed: punctuation separates terms, and
+        a ``\\`` joins what follows it into the term, so ``user@x.com``,
+        ``C:\\Users\\bob`` and ``foo\\-bar`` each match a document holding
+        that text, under any query dialect. Stored text with an escaped quote
+        (``\\"``), or with an escaped backslash before ``_`` or before
+        another escaped backslash, cannot be matched this way, and an index
+        with a ``LANGUAGE`` that tokenizes differently, such as Chinese, may
+        miss text the default tokenizer would split. A value that leaves no
+        term, such as one of nothing but punctuation or whitespace, raises
+        ``ValueError``, since it could match no document with ``==`` and
+        would match every document with ``!=``. So does a value holding a
+        NUL, because the indexer stops reading text there. Stopwords are not
+        checked, as they depend on the index. ``%`` is the pattern operator
+        and interpolates its value untouched.
 
         An empty string raises ``ValueError``; pass ``None`` for no constraint.
     """

@@ -163,7 +163,7 @@ def test_parse_filter_does_not_double_handle_text_eq_values():
         _schema(),
     )
 
-    assert _render_filter(parsed) == '@content:("senior engineer (50% off)")'
+    assert _render_filter(parsed) == '@content:("senior engineer  50  off ")'
 
 
 def test_parse_filter_like_matches_library_semantics_for_patterns():

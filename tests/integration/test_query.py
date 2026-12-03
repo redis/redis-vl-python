@@ -599,6 +599,8 @@ def phrase_index(client, worker_id):
         ("hello world\nnext", "hello world next"),
         # A bare `$`, where the indexer splits terms and the parser does not.
         ("price $100", "price100"),
+        # Bare `@` and `:`, which DIALECT 1 reads as query syntax in a phrase.
+        ("user@x.com noon 10:30", "user noon x.com 10:30"),
     ],
 )
 def test_text_phrase_matches_the_document_holding_it(

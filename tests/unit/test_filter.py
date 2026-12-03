@@ -324,40 +324,38 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
         ("__mod__", "tex*", "@text_field:(tex*)"),
         ("__mod__", "%text%", "@text_field:(%text%)"),
         ("__mod__", None, "*"),
-        # The quote is the only character that can terminate a quoted value, so
-        # it goes and everything it carried stays inside the phrase.
+        # The quote and every other separator become spaces, so nothing the
+        # value carried can act as query syntax.
         (
             "__eq__",
             'hello") | (@secret:{leaked} @v:"nothing',
-            '@text_field:("hello ) | (@secret:{leaked} @v: nothing")',
+            '@text_field:("hello       secret  leaked   v  nothing")',
         ),
         (
             "__ne__",
             'hello") | (@secret:{leaked} @v:"nothing',
-            '(-@text_field:"hello ) | (@secret:{leaked} @v: nothing")',
+            '(-@text_field:"hello       secret  leaked   v  nothing")',
         ),
         # Each character goes the way the indexer took it. A backslash is
         # dropped before a letter or the end and kept before an escapable
         # separator or another backslash; it never escapes a quote, and never
         # sits right before the closing one.
         ("__eq__", "trailing\\", '@text_field:("trailing")'),
-        ("__ne__", "C:\\Users\\bob", '(-@text_field:"C:Usersbob")'),
+        ("__ne__", "C:\\Users\\bob", '(-@text_field:"C Usersbob")'),
         ("__eq__", "foo\\-bar", '@text_field:("foo\\-bar")'),
         ("__eq__", "\\-", '@text_field:("\\-")'),
         ("__eq__", 'say \\"hi', '@text_field:("say  hi")'),
         ("__eq__", "back\\\\", '@text_field:("back\\\\ ")'),
-        # Control characters go, escaped or not, and so does an escaped tab. A
-        # bare `$` separates terms as the indexer did, though the parser would
-        # keep it inside one.
+        # Control characters go, escaped or not, and so does an escaped tab.
         ("__eq__", "a\nb\\\x01c\\\td\x7f", '@text_field:("abcd")'),
-        ("__eq__", "a\tb $1 \\$2", '@text_field:("a\tb  1 \\$2")'),
-        # Everything else survives untouched. Replacing any of it would ask for a
-        # term no document stored -- a silent zero-hit failure. This row fails if
-        # a single extra character joins the pattern.
+        # A bare separator, the tab included, becomes a space: the indexer split
+        # terms there, and DIALECT 1 reads many of them as query syntax. A bare
+        # `_` is escaped, as DIALECT 1 would drop it. Letters, digits and escape
+        # pairs survive, so this asks for the stored terms.
         (
             "__eq__",
-            "e-mail, 50% off (C++) @ user@x.com O'Brien 3.5",
-            '@text_field:("e-mail, 50% off (C++) @ user@x.com O\'Brien 3.5")',
+            "e-mail, 50% off (C++) @ user@x.com O'Brien 3.5\t$1 \\$2 a_b",
+            '@text_field:("e mail  50  off  C      user x com O Brien 3 5  1 \\$2 a\\_b")',
         ),
         # `%` is the raw pattern operator by design, so its value is untouched.
         (
@@ -375,8 +373,8 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
         "like_wildcard",
         "like_full",
         "like_none",
-        "eq_quote_neutralized",
-        "ne_quote_neutralized",
+        "eq_separators_spaced",
+        "ne_separators_spaced",
         "eq_backslash_dropped_at_end",
         "ne_backslash_dropped_before_letter",
         "eq_backslash_kept_before_separator",
@@ -384,8 +382,7 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
         "eq_escaped_quote_split",
         "eq_trailing_backslash_padded",
         "eq_control_characters_dropped",
-        "eq_tab_kept_and_dollar_split",
-        "eq_punctuation_preserved",
+        "eq_punctuation_spaced",
         "like_raw_by_design",
     ],
 )
@@ -435,7 +432,7 @@ def test_text_subclass_inherits_containment_for_a_new_quoted_operator():
 
     rendered = str(Phrase("t").within('a") | (@secret:{leaked}'))
 
-    assert rendered == '@t:("a ) | (@secret:{leaked}")=>{$slop: 2}'
+    assert rendered == '@t:("a       secret  leaked ")=>{$slop: 2}'
 
 
 @pytest.mark.parametrize(
