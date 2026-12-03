@@ -331,6 +331,7 @@ Integrate with popular embedding providers to greatly simplify the process of ve
 <details>
 <summary><b>Supported Vectorizer Providers</b></summary>
 
+- [AssetFeed](https://docs.redisvl.com/en/stable/api/vectorizer.html#assetfeedvectorizer)
 - [AzureOpenAI](https://docs.redisvl.com/en/stable/api/vectorizer.html#azureopenaitextvectorizer)
 - [Cohere](https://docs.redisvl.com/en/stable/api/vectorizer.html#coheretextvectorizer)
 - [Custom](https://docs.redisvl.com/en/stable/api/vectorizer.html#customvectorizer)

@@ -1,4 +1,5 @@
 from redisvl.extensions.cache.embeddings import EmbeddingsCache
+from redisvl.utils.vectorize.assetfeed import AssetFeedVectorizer
 from redisvl.utils.vectorize.base import BaseVectorizer, Vectorizers
 from redisvl.utils.vectorize.bedrock import BedrockVectorizer
 from redisvl.utils.vectorize.custom import CustomVectorizer
@@ -33,6 +34,7 @@ __all__ = [
     "BedrockTextVectorizer",
     "VoyageAIVectorizer",
     "VoyageAITextVectorizer",
+    "AssetFeedVectorizer",
 ]
 
 
@@ -67,5 +69,7 @@ def vectorizer_from_dict(
         return GoogleGenAIVectorizer(**args)
     elif vectorizer_type == Vectorizers.voyageai:
         return VoyageAIVectorizer(**args)
+    elif vectorizer_type == Vectorizers.assetfeed:
+        return AssetFeedVectorizer(dims=vectorizer.get("dims", 1024), **args)
     else:
         raise ValueError(f"Unsupported vectorizer type: {vectorizer_type}")

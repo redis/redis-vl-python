@@ -22,7 +22,7 @@ dependencies can be installed separately based on your needs:
 
 ```bash
 # Vectorizer providers
-$ pip install redisvl[openai]              # OpenAI embeddings
+$ pip install redisvl[openai]              # OpenAI embeddings; also used by AssetFeed embeddings and reranking
 $ pip install redisvl[cohere]              # Cohere embeddings and reranking
 $ pip install redisvl[mistralai]           # Mistral AI embeddings
 $ pip install redisvl[voyageai]            # Voyage AI embeddings and reranking

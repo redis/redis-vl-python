@@ -32,6 +32,7 @@ class Vectorizers(Enum):
     google_genai = "google_genai"
     hf = "hf"
     voyageai = "voyageai"
+    assetfeed = "assetfeed"
 
 
 class BaseVectorizer(BaseModel):

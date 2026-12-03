@@ -131,6 +131,18 @@ CustomVectorizer
    :members:
 
 
+AssetFeedVectorizer
+===================
+
+.. _assetfeedvectorizer_api:
+
+.. currentmodule:: redisvl.utils.vectorize.assetfeed
+
+.. autoclass:: AssetFeedVectorizer
+   :show-inheritance:
+   :members:
+
+
 VoyageAIVectorizer
 ======================
 
