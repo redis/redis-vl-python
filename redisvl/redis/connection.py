@@ -159,22 +159,13 @@ def is_version_gte(version1: str, version2: str) -> bool:
     Returns:
         bool: True if version1 >= version2, False otherwise.
     """
-    v1_parts = list(map(int, version1.split(".")))
-    v2_parts = list(map(int, version2.split(".")))
-
-    for v1, v2 in zip(v1_parts, v2_parts):
-        if v1 < v2:
-            return False
-        elif v1 > v2:
-            return True
-
-    # If the versions are equal so far, compare the lengths of the version parts
-    if len(v1_parts) < len(v2_parts):
-        return False
-    elif len(v1_parts) > len(v2_parts):
-        return True
-
-    return True
+    v1_parts = [int(part) for part in version1.split(".")]
+    v2_parts = [int(part) for part in version2.split(".")]
+    # Missing trailing parts count as zero, so "8.2" equals "8.2.0".
+    width = max(len(v1_parts), len(v2_parts))
+    v1_parts += [0] * (width - len(v1_parts))
+    v2_parts += [0] * (width - len(v2_parts))
+    return v1_parts >= v2_parts
 
 
 def unpack_redis_modules(module_list: list[dict[str, Any]]) -> dict[str, Any]:

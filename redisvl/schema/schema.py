@@ -457,9 +457,7 @@ class IndexSchema(BaseModel):
                 if strict:
                     raise
                 else:
-                    logger.warn(
-                        message=f"Error inferring field type for {field_name}: {e}"
-                    )
+                    logger.warning(f"Error inferring field type for {field_name}: {e}")
         return fields
 
     def to_dict(self) -> dict[str, Any]:
