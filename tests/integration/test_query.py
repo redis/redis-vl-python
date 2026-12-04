@@ -383,6 +383,58 @@ def test_empty_tag_list_matches_nothing_when_combined(index, sample_data):
         assert index.query(range_query) == []
 
 
+@pytest.fixture(params=["hash", "json"])
+def tenant_groups_index(request, redis_url, worker_id):
+    unique_id = str(uuid.uuid4())[:8]
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": f"tenant_groups_{worker_id}_{unique_id}",
+                "prefix": f"tg_{worker_id}_{unique_id}",
+                "storage_type": request.param,
+            },
+            "fields": [
+                {"name": "tenant", "type": "tag"},
+                {"name": "groups", "type": "tag"},
+            ],
+        },
+        redis_url=redis_url,
+    )
+    index.create(overwrite=True)
+    index.load(
+        [
+            {"id": "1", "tenant": "acme", "groups": "admins"},
+            {"id": "2", "tenant": "other", "groups": "admins"},
+        ],
+        id_field="id",
+    )
+    yield index
+    index.delete(drop=True)
+
+
+@pytest.mark.parametrize("dialect", [1, 2])
+def test_empty_tag_list_combined_across_dialects(tenant_groups_index, dialect):
+    """An empty list narrows an AND and drops out of an OR, at both dialects.
+
+    At DIALECT 1 a `|` straight after a tag clause is a syntax error, so the
+    empty side has to be dropped from an OR rather than rendered.
+    """
+    acme = Tag("tenant") == "acme"
+    empty = Tag("groups") == []
+
+    def tenants(expression):
+        query = FilterQuery(
+            filter_expression=expression, return_fields=["tenant"], dialect=dialect
+        )
+        return sorted(doc["tenant"] for doc in tenant_groups_index.query(query))
+
+    assert tenants(acme | empty) == ["acme"]
+    assert tenants(empty | acme) == ["acme"]
+    assert tenants(acme | (empty & (Tag("groups") == []))) == ["acme"]
+    assert tenants(acme & empty) == []
+    assert tenants(empty & acme) == []
+
+
 def search(
     query,
     index,
@@ -1663,3 +1715,72 @@ def test_vector_range_query_with_raw_string_union_filter(index):
     results = index.query(query)
 
     assert [result["user"] for result in results] == ["john"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["back`tick", "tab\tsep", "line\nbreak", "cr\rx", "vt\x0bx", "ff\x0cx"],
+    ids=["backtick", "tab", "newline", "carriage-return", "vertical-tab", "form-feed"],
+)
+def test_tag_filter_matches_values_with_backtick_or_ascii_whitespace(
+    client, redis_test_name, value
+):
+    """Tag values with a backtick or ASCII whitespace inside them match with `==`, `!=` and `%`."""
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("tag_escape"),
+                "prefix": redis_test_name("tag_escape_doc"),
+                "storage_type": "hash",
+            },
+            "fields": [{"name": "tag", "type": "tag"}],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True)
+    try:
+        index.load(
+            [{"id": "1", "tag": value}, {"id": "2", "tag": "other"}], id_field="id"
+        )
+
+        def ids(expression):
+            query = FilterQuery(filter_expression=expression, return_fields=["id"])
+            return sorted(doc["id"].split(":")[-1] for doc in index.query(query))
+
+        assert ids(Tag("tag") == value) == ["1"]
+        assert ids(Tag("tag") != value) == ["2"]
+        assert ids(Tag("tag") % (value[:-1] + "*")) == ["1"]
+    finally:
+        index.delete(drop=True)
+
+
+@pytest.mark.parametrize("value", ["ab\n", "\tlead"], ids=["trailing", "leading"])
+def test_tag_filter_matches_hash_values_with_edge_whitespace(
+    client, redis_test_name, value
+):
+    """A HASH index trims whitespace at the ends of a tag value, and the filter still matches it."""
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("tag_edge"),
+                "prefix": redis_test_name("tag_edge_doc"),
+                "storage_type": "hash",
+            },
+            "fields": [{"name": "tag", "type": "tag"}],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True)
+    try:
+        index.load(
+            [{"id": "1", "tag": value}, {"id": "2", "tag": "other"}], id_field="id"
+        )
+
+        def ids(expression):
+            query = FilterQuery(filter_expression=expression, return_fields=["id"])
+            return sorted(doc["id"].split(":")[-1] for doc in index.query(query))
+
+        assert ids(Tag("tag") == value) == ["1"]
+        assert ids(Tag("tag") != value) == ["2"]
+    finally:
+        index.delete(drop=True)

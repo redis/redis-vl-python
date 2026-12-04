@@ -154,14 +154,17 @@ class Tag(FilterField):
     }
     SUPPORTED_VAL_TYPES = (list, set, tuple, str, type(None))
 
-    # A tag clause holds its alternatives in braces, so an unescaped `|` inside
-    # one value reads as a union rather than as part of the value. Values are
-    # escaped individually before being joined, so the list form that renders a
-    # union deliberately still works. Only the non-wildcard path uses this: the
-    # `%` operator keeps `|` live as a union between patterns.
-    escaper: TokenEscaper = TokenEscaper(
-        escape_chars_re=re.compile(TokenEscaper.TAG_ESCAPED_CHARS)
-    )
+    # `==` and `!=` escape each value with `TAG_VALUE_ESCAPED_CHARS`, so a `|`
+    # inside one value is literal. Values are escaped individually before being
+    # joined, so the list form that renders a union deliberately still works.
+    # `%` uses `TAG_PATTERN_ESCAPED_CHARS`, which keeps `*`, `?` and `|` live.
+    escaper: TokenEscaper = TokenEscaper.for_tags()
+
+    # RediSearch has no empty tag set: `@f:{}` is a syntax error, and an empty
+    # collection of tags selects no tag at all. So it is rendered as a
+    # contradiction over this value, which no document can satisfy. The value
+    # is arbitrary; only the contradiction matters.
+    _NO_MATCH_TAG = "redisvl_no_match"
 
     # RediSearch has no empty tag set: `@f:{}` is a syntax error, and an empty
     # collection of tags selects no tag at all. So it is rendered as a
@@ -263,14 +266,25 @@ class Tag(FilterField):
         if not self._value:
             if self._operator == FilterOperator.NE:
                 return "*"
-            return "(@{0}:{{{1}}} -@{0}:{{{1}}})".format(
-                self._field, self._NO_MATCH_TAG
-            )
+            return _NO_MATCH_TEMPLATE.format(field=self._field, tag=self._NO_MATCH_TAG)
 
         return self.OPERATOR_MAP[self._operator] % (
             self._field,
             self._formatted_tag_value,
         )
+
+
+_NO_MATCH_TEMPLATE = "(@{field}:{{{tag}}} -@{field}:{{{tag}}})"
+# The same field on both sides, or it is not a contradiction.
+_NO_MATCH = re.compile(
+    r"\(@(?P<field>[^:\s]+):\{%(tag)s\} -@(?P=field):\{%(tag)s\}\)"
+    % {"tag": re.escape(Tag._NO_MATCH_TAG)}
+)
+
+
+def _matches_nothing(rendered: str) -> bool:
+    """Report whether a rendered filter is exactly the no-match clause."""
+    return _NO_MATCH.fullmatch(rendered) is not None
 
 
 def _coerce_to_number(value: Any, owner: str, name: str) -> int | float:
@@ -1018,9 +1032,12 @@ class FilterExpression:
 
     Note:
         A filter that can match no document, such as ``Tag("g") == []``, is
-        rendered as a clause that matches nothing, so it narrows an ``&`` and
-        adds nothing to a ``|``. ``*`` (from ``None``, or ``!=`` an empty
-        collection) constrains nothing and is elided from both operators.
+        rendered as a clause that matches nothing. It is kept in an ``&``,
+        where it narrows the result to nothing, and dropped from a ``|``, where
+        the other operand already is the result. ``*`` (from ``None``, or
+        ``!=`` an empty collection) constrains nothing and is elided from both
+        operators, so ``(Tag("f") == None) | (Tag("g") == [])`` still matches
+        nothing.
 
     Note:
         Filter expressions are typically not called directly. Instead they are
@@ -1054,6 +1071,20 @@ class FilterExpression:
         if _left == "*" != _right:
             return _right
         if _right == "*" != _left:
+            return _left
+        # A union with nothing is the other operand, so the no-match clause is
+        # dropped from `|`. It also has to be: at DIALECT 1 a `|` straight after
+        # a tag clause's closing brace is a syntax error, so `(@a:{x} | <no
+        # match>)` would fail where `@a:{x}` alone, as `main` rendered it,
+        # succeeds. It is kept in `&`, where it is what narrows the result.
+        if operator_str.strip() == "|":
+            if _matches_nothing(_right):
+                return _left
+            if _matches_nothing(_left):
+                return _right
+        elif _matches_nothing(_left) and _matches_nothing(_right):
+            # Nothing and nothing is nothing. Reducing it to one clause lets an
+            # enclosing `|` drop it too, so `x | ([] & [])` renders `x`.
             return _left
         return f"({_left}{operator_str}{_right})"
 

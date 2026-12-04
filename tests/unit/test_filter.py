@@ -141,6 +141,11 @@ def test_tag_equality_escapes_pipe_but_list_still_unions():
     assert str(Tag("category") % "elec*|*soft") == "@category:{elec*|*soft}"
 
 
+def test_tag_pattern_escapes_backtick_and_keeps_wildcards_live():
+    """`%` escapes a backtick, while `*`, `?` and the `|` union stay live."""
+    assert str(Tag("tag") % "a`*|b?") == "@tag:{a\\`*|b?}"
+
+
 def test_text_query_pipe_is_still_a_union():
     """Escaping `|` is scoped to tags; a text query joins its own terms with it."""
     from redisvl.query import TextQuery
@@ -654,13 +659,25 @@ def test_filters_combination():
     assert str(combined) == "(@tag_field:{tag1|tag2} | @tag_field:{tag3})"
 
     # An empty collection is a clause that matches nothing, so it stays in an
-    # AND, where it narrows to nothing, and adds nothing to an OR. Eliding it
-    # from the AND, as `*` is, would widen the query.
+    # AND, where it narrows to nothing. Eliding it from the AND, as `*` is,
+    # would widen the query. A union with nothing is the other operand, so it
+    # is dropped from an OR, which also keeps `x | []` valid at DIALECT 1.
     tf1 = Tag("tag_field") == []
     assert str(tf1) == NO_MATCH
     assert str(tf1 & tf2) == f"({NO_MATCH} @tag_field:{{tag3}})"
     assert str(tf2 & tf1) == f"(@tag_field:{{tag3}} {NO_MATCH})"
-    assert str(tf1 | tf2) == f"({NO_MATCH} | @tag_field:{{tag3}})"
+    assert str(tf1 | tf2) == str(tf2)
+    assert str(tf2 | tf1) == str(tf2)
+    assert str(tf1 | tf1) == NO_MATCH
+    # Only the bare clause is dropped; an AND that holds it is kept.
+    assert NO_MATCH in str((tf2 & tf1) | (Tag("other") == "x"))
+    # An AND of two empty lists is itself the clause, so an OR drops it too.
+    assert str(tf1 & (Tag("tag_field") == [])) == NO_MATCH
+    assert str(tf2 | (tf1 & (Tag("tag_field") == []))) == str(tf2)
+    # A contradiction needs the same field on both sides; otherwise it can
+    # match documents and must stay in the OR.
+    lookalike = FilterExpression("(@a:{redisvl_no_match} -@b:{redisvl_no_match})")
+    assert str(lookalike | tf2) == f"({lookalike} | {tf2})"
 
     # Nesting does not lose it.
     other = Tag("other") == "x"
