@@ -1,4 +1,5 @@
 from typing import Any
+from warnings import warn
 
 from pydantic import ValidationError
 from redis import Redis
@@ -21,6 +22,7 @@ from redisvl.extensions.constants import (
     REDIS_KEY_FIELD_NAME,
     RESPONSE_FIELD_NAME,
     UPDATED_AT_FIELD_NAME,
+    implicit_vectorizer_deprecation,
 )
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.query import VectorQuery
@@ -28,9 +30,11 @@ from redisvl.query.filter import FilterExpression
 from redisvl.redis.utils import hashify
 from redisvl.utils.log import get_logger
 from redisvl.utils.utils import (
+    MAX_COSINE_DISTANCE,
     current_timestamp,
     deprecated_argument,
     serialize,
+    validate_distance_threshold,
     validate_vector_dims,
 )
 from redisvl.utils.vectorize.base import BaseVectorizer
@@ -38,17 +42,9 @@ from redisvl.utils.vectorize.text.huggingface import HFTextVectorizer
 
 logger = get_logger("[RedisVL]")
 
-# Emitted when the caller did not choose a vectorizer and the index predates this
-# call, so its vectors may have been written with the old default model. Remove
-# this warning in future releases.
-DEFAULT_VECTORIZER_CHANGED_WARNING = (
-    "The default vectorizer has changed from `sentence-transformers/all-mpnet-base-v2` "
-    "to `redis/langcache-embed-v1` in version 0.6.0 of RedisVL. "
-    "For more information about this model, please refer to https://arxiv.org/abs/2504.02268 "
-    "or visit https://huggingface.co/redis/langcache-embed-v1. "
-    "To continue using the old vectorizer, please specify it explicitly in the constructor as: "
-    "vectorizer=HFTextVectorizer(model='sentence-transformers/all-mpnet-base-v2')"
-)
+# Used only when the caller passes no vectorizer, which is deprecated. It stays
+# at the model existing caches were written with until the fallback is removed.
+DEFAULT_VECTORIZER_MODEL = "redis/langcache-embed-v1"
 
 
 class SemanticCache(BaseLLMCache):
@@ -80,11 +76,17 @@ class SemanticCache(BaseLLMCache):
                 Defaults to "llmcache".
             distance_threshold (float, optional): Semantic distance threshold for the
                 cache in Redis COSINE units [0-2], where lower values indicate stricter
-                matching. Defaults to 0.1.
+                matching. The threshold is compared with the
+                distance Redis reports, which on FLOAT16 and BFLOAT16 vectors can
+                fall a little outside [0-2], so 0 and 2 are not exact at the edges. Defaults to 0.1.
             ttl (Optional[int], optional): The time-to-live for records cached
                 in Redis. Defaults to None.
             vectorizer (Optional[BaseVectorizer], optional): The vectorizer for the cache.
-                Defaults to HFTextVectorizer.
+                Pass one explicitly. Omitting it is deprecated: it falls back to
+                ``HFTextVectorizer(model="redis/langcache-embed-v1")``
+                with a ``DeprecationWarning``, and a future major release will make it
+                required. Data already stored under the fallback only matches queries
+                embedded with that same model.
             filterable_fields (Optional[List[Dict[str, Any]]]): An optional list of RedisVL fields
                 that can be used to customize cache retrieval with filters.
             redis_client(Optional[Redis], optional): A redis client connection instance.
@@ -99,7 +101,8 @@ class SemanticCache(BaseLLMCache):
                 index exists, compares the live schema against this one, and runs
                 ``FT.CREATE`` if it is absent. When False it does none of these
                 and issues no index command at all: the index must already exist
-                with a compatible schema. A live index whose prefix or storage
+                with a compatible schema, including a COSINE vector field, since
+                thresholds are COSINE distances. A live index whose prefix or storage
                 type differs from this schema is not detected and produces empty
                 results rather than an error. Use this when the index is managed
                 externally, or when the credential cannot run ``FT.INFO``. See
@@ -111,21 +114,32 @@ class SemanticCache(BaseLLMCache):
         Raises:
             TypeError: If an invalid vectorizer is provided.
             TypeError: If the TTL value is not an int.
-            ValueError: If the threshold is not between 0 and 2 (Redis COSINE distance).
+            TypeError: If the threshold is not a real number, or is a bool.
+            ValueError: If the threshold is not between 0 and 2 (Redis COSINE
+                distance), or is NaN.
             ValueError: If existing schema does not match new schema and overwrite is False.
             ValueError: If both create_index is False and overwrite is True.
 
         .. code-block:: python
 
             from redisvl.extensions.cache.llm import SemanticCache
+            from redisvl.utils.vectorize import HFTextVectorizer
+
+            vectorizer = HFTextVectorizer(model="redis/langcache-embed-v2")
 
             # RedisVL creates the index if it is missing
-            cache = SemanticCache(name="llmcache", redis_url="redis://localhost:6379")
-
-            # the index is managed externally, or this credential cannot run
-            # FT.INFO -- assume the index exists and issue no index command
             cache = SemanticCache(
                 name="llmcache",
+                vectorizer=vectorizer,
+                redis_url="redis://localhost:6379",
+            )
+
+            # the index is managed externally, or this credential cannot run
+            # FT.INFO -- assume the index exists and issue no index command.
+            # The vectorizer must be the model that populated the index.
+            cache = SemanticCache(
+                name="llmcache",
+                vectorizer=vectorizer,
                 redis_url="redis://localhost:6379",
                 create_index=False,
             )
@@ -133,6 +147,10 @@ class SemanticCache(BaseLLMCache):
         connection_kwargs = connection_kwargs or {}
         if not create_index and overwrite:
             raise ValueError(CREATE_INDEX_OVERWRITE_CONFLICT)
+        # Refuse a bad threshold before loading the default vectorizer.
+        validate_distance_threshold(
+            distance_threshold, max_distance=MAX_COSINE_DISTANCE
+        )
 
         # Call parent class with all shared parameters
         super().__init__(
@@ -158,14 +176,20 @@ class SemanticCache(BaseLLMCache):
                 )
             self._vectorizer = vectorizer
         else:
-            # Create the default vectorizer
+            warn(
+                implicit_vectorizer_deprecation(
+                    "SemanticCache", DEFAULT_VECTORIZER_MODEL, dtype, kwargs
+                ),
+                DeprecationWarning,
+                stacklevel=3,
+            )
             vectorizer_kwargs = kwargs
 
             if dtype:
                 vectorizer_kwargs.update(dtype=dtype)
 
             self._vectorizer = HFTextVectorizer(
-                model="redis/langcache-embed-v1",
+                model=DEFAULT_VECTORIZER_MODEL,
                 **vectorizer_kwargs,
             )
 
@@ -203,9 +227,6 @@ class SemanticCache(BaseLLMCache):
 
         if create_index:
             if not self.overwrite and self._index.exists():
-                if not vectorizer:
-                    logger.warning(DEFAULT_VECTORIZER_CHANGED_WARNING)
-
                 existing_index = SearchIndex.from_existing(
                     name, redis_client=self._index._redis_client
                 )
@@ -218,11 +239,6 @@ class SemanticCache(BaseLLMCache):
             # Create the search index in Redis
             self._index.create(overwrite=self.overwrite, drop=False)
         else:
-            # The flag asserts the index already exists, which is exactly this
-            # warning's precondition -- so it still applies here.
-            if not vectorizer:
-                logger.warning(DEFAULT_VECTORIZER_CHANGED_WARNING)
-
             logger.debug(
                 f"create_index=False: assuming index {name!r} exists over prefix "
                 f"{schema.index.prefix!r} with {self._vectorizer.dims} vector "
@@ -305,13 +321,13 @@ class SemanticCache(BaseLLMCache):
                 the cache.
 
         Raises:
-            ValueError: If the threshold is not between 0 and 2 (Redis COSINE distance).
+            TypeError: If the threshold is not a real number, or is a bool.
+            ValueError: If the threshold is not between 0 and 2 (Redis COSINE
+                distance), or is NaN.
         """
-        if not 0 <= float(distance_threshold) <= 2:
-            raise ValueError(
-                f"Distance must be between 0 and 2, got {distance_threshold}"
-            )
-        self._distance_threshold = float(distance_threshold)
+        self._distance_threshold = validate_distance_threshold(
+            distance_threshold, max_distance=MAX_COSINE_DISTANCE
+        )
 
     def delete(self) -> None:
         """Delete the cache and its index entirely.
@@ -470,7 +486,8 @@ class SemanticCache(BaseLLMCache):
                 that can be used to filter cache results. Defaults to None and
                 the full cache will be searched.
             distance_threshold (Optional[float]): The threshold for semantic
-                vector distance.
+                vector distance, in Redis COSINE units [0-2]. Defaults to None,
+                which uses the cache's threshold.
             refresh_ttl (Optional[bool]): Whether this cache hit should refresh
                 matched entries' TTL. If None, uses the cache-level
                 refresh_ttl_on_hit setting.
@@ -483,6 +500,8 @@ class SemanticCache(BaseLLMCache):
             ValueError: If neither a `prompt` nor a `vector` is specified.
             ValueError: if 'vector' has incorrect dimensions.
             TypeError: If `return_fields` is not a list when provided.
+            TypeError: If `distance_threshold` is not a real number, or is a bool.
+            ValueError: If `distance_threshold` is not between 0 and 2, or is NaN.
 
         .. code-block:: python
 
@@ -500,7 +519,9 @@ class SemanticCache(BaseLLMCache):
         if distance_threshold is None:
             distance_threshold = self._distance_threshold
         else:
-            self._validate_distance_threshold(distance_threshold)
+            distance_threshold = validate_distance_threshold(
+                distance_threshold, max_distance=MAX_COSINE_DISTANCE
+            )
 
         # Vectorize prompt if not provided
         if vector is None and prompt is not None:
@@ -564,7 +585,8 @@ class SemanticCache(BaseLLMCache):
                 that can be used to filter cache results. Defaults to None and
                 the full cache will be searched.
             distance_threshold (Optional[float]): The threshold for semantic
-                vector distance.
+                vector distance, in Redis COSINE units [0-2]. Defaults to None,
+                which uses the cache's threshold.
             refresh_ttl (Optional[bool]): Whether this cache hit should refresh
                 matched entries' TTL. If None, uses the cache-level
                 refresh_ttl_on_hit setting.
@@ -577,6 +599,8 @@ class SemanticCache(BaseLLMCache):
             ValueError: If neither a `prompt` nor a `vector` is specified.
             ValueError: if 'vector' has incorrect dimensions.
             TypeError: If `return_fields` is not a list when provided.
+            TypeError: If `distance_threshold` is not a real number, or is a bool.
+            ValueError: If `distance_threshold` is not between 0 and 2, or is NaN.
 
         .. code-block:: python
 
@@ -596,7 +620,9 @@ class SemanticCache(BaseLLMCache):
         if distance_threshold is None:
             distance_threshold = self._distance_threshold
         else:
-            self._validate_distance_threshold(distance_threshold)
+            distance_threshold = validate_distance_threshold(
+                distance_threshold, max_distance=MAX_COSINE_DISTANCE
+            )
 
         # Vectorize prompt if not provided
         if vector is None and prompt is not None:
@@ -668,19 +694,6 @@ class SemanticCache(BaseLLMCache):
             if (distance := candidate.get(VectorQuery.DISTANCE_ID)) is None
             or float(distance) <= distance_threshold
         ]
-
-    @staticmethod
-    def _validate_distance_threshold(distance_threshold: float) -> None:
-        """Validate a per-call ``distance_threshold`` override.
-
-        Raises:
-            TypeError: If the threshold is not a float or int.
-            ValueError: If the threshold is negative.
-        """
-        if not isinstance(distance_threshold, (float, int)):
-            raise TypeError("distance_threshold must be of type float or int")
-        if distance_threshold < 0:
-            raise ValueError("distance_threshold must be non-negative")
 
     def _process_cache_results(
         self,
@@ -986,6 +999,7 @@ class SemanticCache(BaseLLMCache):
         # Close the async search index connections
         if hasattr(self, "_aindex") and self._aindex:
             self._aindex.disconnect_sync()
+            self._aindex = None
 
         # Close the base Redis connections
         super().disconnect()

@@ -1,12 +1,14 @@
 """Unit tests for convert_index_info_to_schema function."""
 
+import pytest
+
 from redisvl.redis.connection import convert_index_info_to_schema
 from redisvl.schema import IndexSchema
 
 
-def test_convert_index_info_svs_no_compression():
-    """Redis 8.2+ reports an uncompressed SVS-VAMANA field as NO_COMPRESSION."""
-    index_info = {
+def svs_info(*tail):
+    """FT.INFO reply for an SVS-VAMANA field with the given trailing attributes."""
+    return {
         "index_name": "svs",
         "index_definition": ["key_type", "HASH", "prefixes", ["svs"]],
         "attributes": [
@@ -26,19 +28,41 @@ def test_convert_index_info_svs_no_compression():
                 "distance_metric",
                 "COSINE",
                 "graph_max_degree",
-                40,
+                32,
                 "construction_window_size",
-                250,
-                "compression",
-                "NO_COMPRESSION",
+                200,
+                *tail,
             ]
         ],
     }
 
-    result = convert_index_info_to_schema(index_info)
 
-    assert "compression" not in result["fields"][0]["attrs"]
-    assert IndexSchema.from_dict(result).fields["emb"].attrs.compression is None
+@pytest.mark.parametrize(
+    "tail, compression, threshold",
+    [
+        (["compression", "NO_COMPRESSION"], None, None),
+        (["compression", "GlobalSQ8", "training_threshold", 2048], "LVQ4x4", 2048),
+        (["compression", "GlobalSQ8", "training_threshold", 10240], "LVQ4x4", None),
+    ],
+)
+def test_convert_index_info_svs_compression(tail, compression, threshold):
+    """Redis 8.2+ reply shapes; the reported default threshold (10240) loads as unset."""
+    result = convert_index_info_to_schema(svs_info(*tail))
+
+    attrs = IndexSchema.from_dict(result).fields["emb"].attrs
+    assert attrs.compression == compression
+    assert attrs.training_threshold == threshold
+
+
+def test_reported_default_threshold_matches_unset_target():
+    """A live default (10240) must not make a target without it look different."""
+    from redisvl.migration.utils import schemas_equal
+
+    live = convert_index_info_to_schema(
+        svs_info("compression", "GlobalSQ8", "training_threshold", 10240)
+    )
+    target = convert_index_info_to_schema(svs_info("compression", "GlobalSQ8"))
+    assert schemas_equal(target, live, strip_excluded=True)
 
 
 def test_convert_index_info_single_prefix():
@@ -304,6 +328,8 @@ def test_convert_index_info_resp2_unified_vector_flags():
                     24,
                     "ef_construction",
                     300,
+                    "ef_runtime",
+                    "invalid",  # Skip this value while recovering the rest of the field.
                     "INDEXMISSING",
                 ],
             }
@@ -397,3 +423,33 @@ def test_convert_index_info_skips_vector_field_with_unparseable_dims(caplog):
 
     assert result["fields"] == []
     assert "'emb'" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "shape, rerank", [("pairs", None), ("mapping", "TRUE"), ("flags", "FALSE")]
+)
+def test_hnsw_info_round_trip(shape, rerank):
+    field = {"identifier": "emb", "attribute": "emb", "type": "VECTOR"}
+    params = {"algorithm": "HNSW", "dim": 4, "ef_runtime": 47}
+    if rerank is not None:
+        params["rerank"] = rerank
+    pairs = [item for pair in params.items() for item in pair]
+    if shape == "flags":
+        field["flags"] = pairs
+    elif shape == "mapping":
+        field.update(params)
+    else:
+        field = [item for pair in field.items() for item in pair] + pairs
+
+    info = {
+        "index_name": "idx",
+        "index_definition": ["key_type", "HASH", "prefixes", ["idx"]],
+        "attributes": [field],
+    }
+    schema = IndexSchema.from_dict(convert_index_info_to_schema(info))
+    args = schema.redis_fields[0].redis_args()
+    assert args[args.index("EF_RUNTIME") + 1] == 47
+    if rerank is None:
+        assert "RERANK" not in args
+    else:
+        assert args[args.index("RERANK") + 1] == rerank

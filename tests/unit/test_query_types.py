@@ -276,6 +276,33 @@ def test_text_query():
     assert text_query.filter == filter_expression
 
 
+@pytest.mark.parametrize(
+    "text, stopwords",
+    [("the a an", "english"), ("only", {"only"}), (", “ ”", None)],
+)
+def test_text_query_rejects_empty_tokenized_text(text, stopwords):
+    with pytest.raises(
+        ValueError, match="text string cannot be empty after removing stopwords"
+    ):
+        TextQuery(text=text, text_field_name="body", stopwords=stopwords)
+
+
+def test_text_query_keeps_stopwords_when_disabled():
+    query = TextQuery("the a an", text_field_name="body", stopwords=None)
+    assert "@body:(the | a | an)" in str(query)
+
+
+@pytest.mark.parametrize("text", ["", "  "])
+def test_text_query_rejects_empty_text_without_stopwords(text):
+    with pytest.raises(ValueError, match="^text string cannot be empty$"):
+        TextQuery(text, "body", stopwords=None)
+
+
+def test_text_query_validates_filter_before_stopword_content():
+    with pytest.raises(TypeError):
+        TextQuery("the", "body", filter_expression=123)
+
+
 def test_text_query_with_string_filter():
     """Test that TextQuery correctly includes string filter expressions in query string.
 
@@ -817,6 +844,13 @@ def test_vector_range_query_error_handling():
     with pytest.raises(ValueError, match="epsilon must be non-negative"):
         query.set_epsilon(-0.1)
 
+    # A bool is an int, and NaN fails every comparison, so neither is a radius.
+    with pytest.raises(TypeError, match="distance_threshold must be a real number"):
+        query.set_distance_threshold(True)
+
+    with pytest.raises(ValueError, match="distance_threshold must be non-negative"):
+        query.set_distance_threshold(float("nan"))
+
     # Test invalid hybrid policy
     with pytest.raises(ValueError, match="hybrid_policy must be one of"):
         query.set_hybrid_policy("INVALID")
@@ -1330,6 +1364,12 @@ def test_filter_query_json_unpack_keeps_healthy_doc():
     results = process_results(healthy, query, _json_schema())
     assert len(results) == 1
     assert results[0] == {"id": "doc:1", "brand": "Nike"}
+
+
+def test_filter_query_json_unpack_id_is_key_not_document_field():
+    doc = Result([1, "doc:1", ["json", '{"id": "1", "brand": "Nike"}']], True)
+    results = process_results(doc, FilterQuery(Tag("brand") == "Nike"), _json_schema())
+    assert results == [{"id": "doc:1", "brand": "Nike"}]
 
 
 def test_filter_query_return_fields_id_only_not_skipped():

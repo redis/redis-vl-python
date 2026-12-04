@@ -7,11 +7,17 @@ managed service via the langcache Python SDK.
 from typing import Any, Literal
 from urllib.parse import quote, unquote
 
+from redisvl.extensions.cache.llm import _telemetry
 from redisvl.extensions.cache.llm.base import BaseLLMCache
 from redisvl.extensions.cache.llm.schema import CacheHit
 from redisvl.query.filter import FilterExpression
 from redisvl.utils.log import get_logger
-from redisvl.utils.utils import denorm_cosine_distance, norm_cosine_distance
+from redisvl.utils.utils import (
+    MAX_COSINE_DISTANCE,
+    denorm_cosine_distance,
+    norm_cosine_distance,
+    validate_distance_threshold,
+)
 
 logger = get_logger(__name__)
 
@@ -186,8 +192,12 @@ class LangCacheSemanticCache(BaseLLMCache):
         if distance_threshold is None:
             return None
         if self._distance_scale == "redis":
-            return norm_cosine_distance(distance_threshold)
-        return 1.0 - float(distance_threshold)
+            return norm_cosine_distance(
+                validate_distance_threshold(
+                    distance_threshold, max_distance=MAX_COSINE_DISTANCE
+                )
+            )
+        return 1.0 - validate_distance_threshold(distance_threshold, max_distance=1)
 
     def _build_search_kwargs(
         self,
@@ -264,6 +274,7 @@ class LangCacheSemanticCache(BaseLLMCache):
             metadata=attributes if attributes else None,
         )
 
+    @_telemetry.operation("check", lookup=True)
     def check(
         self,
         prompt: str | None = None,
@@ -298,6 +309,9 @@ class LangCacheSemanticCache(BaseLLMCache):
 
         Raises:
             ValueError: If prompt is not provided.
+            TypeError: If `distance_threshold` is not a real number, or is a bool.
+            ValueError: If `distance_threshold` is NaN or outside its scale's
+                range: [0, 1] for "normalized", [0, 2] for "redis".
         """
         if not prompt:
             raise ValueError("prompt is required for LangCache search")
@@ -345,6 +359,7 @@ class LangCacheSemanticCache(BaseLLMCache):
         # Convert results to cache hits
         return self._hits_from_response(response, num_results)
 
+    @_telemetry.operation("check", lookup=True)
     async def acheck(
         self,
         prompt: str | None = None,
@@ -379,6 +394,9 @@ class LangCacheSemanticCache(BaseLLMCache):
 
         Raises:
             ValueError: If prompt is not provided.
+            TypeError: If `distance_threshold` is not a real number, or is a bool.
+            ValueError: If `distance_threshold` is NaN or outside its scale's
+                range: [0, 1] for "normalized", [0, 2] for "redis".
         """
         if not prompt:
             raise ValueError("prompt is required for LangCache search")
@@ -429,6 +447,7 @@ class LangCacheSemanticCache(BaseLLMCache):
         # Convert results to cache hits
         return self._hits_from_response(response, num_results)
 
+    @_telemetry.operation("store")
     def store(
         self,
         prompt: str,
@@ -502,6 +521,7 @@ class LangCacheSemanticCache(BaseLLMCache):
         # Result is a SetResponse Pydantic model with entry_id attribute
         return result.entry_id if hasattr(result, "entry_id") else ""
 
+    @_telemetry.operation("store")
     async def astore(
         self,
         prompt: str,
@@ -639,6 +659,7 @@ class LangCacheSemanticCache(BaseLLMCache):
         """
         await self.adelete()
 
+    @_telemetry.operation("drop")
     def delete_by_id(self, entry_id: str) -> None:
         """Delete a single cache entry by ID.
 
@@ -647,6 +668,7 @@ class LangCacheSemanticCache(BaseLLMCache):
         """
         self._client.delete_by_id(entry_id=entry_id)
 
+    @_telemetry.operation("drop")
     async def adelete_by_id(self, entry_id: str) -> None:
         """Async delete a single cache entry by ID.
 
@@ -655,6 +677,7 @@ class LangCacheSemanticCache(BaseLLMCache):
         """
         await self._client.delete_by_id_async(entry_id=entry_id)
 
+    @_telemetry.operation("drop")
     def delete_by_attributes(self, attributes: dict[str, Any]) -> dict[str, Any]:
         """Delete cache entries matching the given attributes.
 
@@ -677,6 +700,7 @@ class LangCacheSemanticCache(BaseLLMCache):
         # Convert DeleteQueryResponse to dict
         return result.model_dump() if hasattr(result, "model_dump") else {}
 
+    @_telemetry.operation("drop")
     async def adelete_by_attributes(self, attributes: dict[str, Any]) -> dict[str, Any]:
         """Async delete cache entries matching the given attributes.
 

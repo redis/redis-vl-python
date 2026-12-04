@@ -1,9 +1,10 @@
 from pathlib import Path
 from typing import Any, NoReturn, Self
+from warnings import warn
 
 import redis.commands.search.reducers as reducers
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
 from redis.commands.search.aggregation import AggregateRequest, AggregateResult, Reducer
 from redis.exceptions import ResponseError
 
@@ -12,9 +13,11 @@ from redisvl.extensions.constants import (
     CREATE_INDEX_OVERWRITE_CONFLICT,
     EXTERNAL_INDEX_DROP_CONFLICT,
     ROUTE_VECTOR_FIELD_NAME,
+    implicit_vectorizer_deprecation,
 )
 from redisvl.extensions.router.schema import (
     DistanceAggregationMethod,
+    DistanceThreshold,
     Route,
     RouteMatch,
     RoutingConfig,
@@ -37,6 +40,12 @@ from redisvl.utils.vectorize.base import BaseVectorizer
 from redisvl.utils.vectorize.text.huggingface import HFTextVectorizer
 
 logger = get_logger(__name__)
+
+# Used only when the caller passes no vectorizer, which is deprecated. It stays
+# at the model existing data was written with until the fallback is removed.
+DEFAULT_VECTORIZER_MODEL = "sentence-transformers/all-mpnet-base-v2"
+
+_DISTANCE_THRESHOLD_ADAPTER = TypeAdapter(DistanceThreshold)
 
 
 class SemanticRouter(BaseModel):
@@ -78,7 +87,12 @@ class SemanticRouter(BaseModel):
         Args:
             name (str): The name of the semantic router.
             routes (List[Route]): List of Route objects.
-            vectorizer (BaseVectorizer, optional): The vectorizer used to embed route references. Defaults to default HFTextVectorizer.
+            vectorizer (BaseVectorizer, optional): The vectorizer used to embed route references.
+                Pass one explicitly. Omitting it is deprecated: it falls back to
+                ``HFTextVectorizer(model="sentence-transformers/all-mpnet-base-v2")``
+                with a ``DeprecationWarning``, and a future major release will make it
+                required. Data already stored under the fallback only matches queries
+                embedded with that same model.
             routing_config (RoutingConfig, optional): Configuration for routing behavior. Defaults to the default RoutingConfig.
             redis_client (Optional[SyncRedisClient], optional): Redis client for connection. Defaults to None.
             redis_url (str, optional): The redis url. Defaults to redis://localhost:6379.
@@ -87,8 +101,9 @@ class SemanticRouter(BaseModel):
                 for the redis client. Defaults to empty {}.
             create_index (bool, optional): Whether RedisVL creates and validates
                 the index. When False the constructor issues no index command at
-                all and writes nothing: the index must already exist, already
-                hold the reference vectors for ``routes``, and already have its
+                all and writes nothing: the index must already exist with a
+                COSINE vector field, since route thresholds are COSINE distances,
+                already hold the reference vectors for ``routes``, and already have its
                 stored config, since none of that is written or verified.
                 ``routes`` must match what is indexed, because each route's
                 distance threshold is applied from this local list -- and
@@ -117,13 +132,20 @@ class SemanticRouter(BaseModel):
                     f"Provided dtype {dtype} does not match vectorizer dtype {vectorizer.dtype}"
                 )
         else:
+            warn(
+                implicit_vectorizer_deprecation(
+                    "SemanticRouter", DEFAULT_VECTORIZER_MODEL, dtype, kwargs
+                ),
+                DeprecationWarning,
+                stacklevel=3,
+            )
             vectorizer_kwargs = kwargs
 
             if dtype:
                 vectorizer_kwargs.update(**{"dtype": dtype})
 
             vectorizer = HFTextVectorizer(
-                model="sentence-transformers/all-mpnet-base-v2",
+                model=DEFAULT_VECTORIZER_MODEL,
                 **vectorizer_kwargs,
             )
 
@@ -300,7 +322,7 @@ class SemanticRouter(BaseModel):
         return [route.name for route in self.routes]
 
     @property
-    def route_thresholds(self) -> dict[str, float | None]:
+    def route_thresholds(self) -> dict[str, float]:
         """Get the distance thresholds for each route.
 
         Returns:
@@ -316,15 +338,24 @@ class SemanticRouter(BaseModel):
         """
         self.routing_config = routing_config
 
-    def update_route_thresholds(self, route_thresholds: dict[str, float | None]):
+    def update_route_thresholds(self, route_thresholds: dict[str, float]):
         """Update the distance thresholds for each route.
+
+        Thresholds follow the same rule as :class:`Route`: a real number in
+        (0, 2]. Every value is checked before any is applied, so an invalid
+        one leaves all thresholds unchanged.
 
         Args:
             route_thresholds (Dict[str, float]): Dictionary of route names and their distance thresholds.
+
+        Raises:
+            pydantic.ValidationError: If any threshold is not a real number in (0, 2].
         """
+        for threshold in route_thresholds.values():
+            _DISTANCE_THRESHOLD_ADAPTER.validate_python(threshold)
         for route in self.routes:
             if route.name in route_thresholds:
-                route.distance_threshold = route_thresholds[route.name]  # type: ignore
+                route.distance_threshold = route_thresholds[route.name]
 
     @staticmethod
     def _route_ref_key(index: SearchIndex, route_name: str, reference_hash: str) -> str:
@@ -551,22 +582,7 @@ class SemanticRouter(BaseModel):
     def _get_async_index(self) -> AsyncSearchIndex:
         """Lazily construct the async search index over the same Redis index."""
         if self._aindex is None:
-            index = self._index
-            if index._owns_redis_client and index._redis_url:
-                self._aindex = AsyncSearchIndex(
-                    schema=index.schema,
-                    redis_url=index._redis_url,
-                    connection_kwargs=index._connection_kwargs or None,
-                    lib_name=index._lib_name,
-                )
-            else:
-                self._aindex = AsyncSearchIndex(
-                    schema=index.schema,
-                    redis_client=RedisConnectionFactory.sync_to_async_redis(
-                        index._redis_client  # type: ignore[arg-type]
-                    ),
-                    owns_client=True,
-                )
+            self._aindex = self._index._to_async()
         return self._aindex
 
     @property
@@ -973,7 +989,16 @@ class SemanticRouter(BaseModel):
         .. code-block:: python
 
             from redisvl.extensions.router import SemanticRouter
-            router = SemanticRouter(name="example_router", routes=[], redis_url="redis://localhost:6379")
+            from redisvl.utils.vectorize import HFTextVectorizer
+
+            router = SemanticRouter(
+                name="example_router",
+                routes=[],
+                vectorizer=HFTextVectorizer(
+                    model="sentence-transformers/all-mpnet-base-v2"
+                ),
+                redis_url="redis://localhost:6379",
+            )
             router_dict = router.to_dict()
         """
         return {
@@ -1037,10 +1062,15 @@ class SemanticRouter(BaseModel):
         .. code-block:: python
 
             from redisvl.extensions.router import SemanticRouter
+            from redisvl.utils.vectorize import HFTextVectorizer
+
             router = SemanticRouter(
                 name="example_router",
                 routes=[],
-                redis_url="redis://localhost:6379"
+                vectorizer=HFTextVectorizer(
+                    model="sentence-transformers/all-mpnet-base-v2"
+                ),
+                redis_url="redis://localhost:6379",
             )
             router.to_yaml("router.yaml")
         """
@@ -1108,11 +1138,12 @@ class SemanticRouter(BaseModel):
 
         for id in ids:
             if not id:
-                # `Tag(...) == ""` renders as the match-all `*`, so an empty id
-                # would match every reference in the index. Callers take the
-                # first row of each query's results, which turns this into
-                # returning -- and, from delete_route_references, deleting -- an
-                # arbitrary reference the caller never named.
+                # `None` renders as the match-all `*` and would match every
+                # reference; `""` renders `@reference_id:{""}`, which this index
+                # cannot answer reliably without `INDEXEMPTY`. Callers take the
+                # first row of each query's results, so a match-all returns --
+                # and, from delete_route_references, deletes -- an arbitrary
+                # reference the caller never named.
                 raise ValueError(
                     "reference ids must be non-empty strings; received an empty id"
                 )
@@ -1254,7 +1285,9 @@ class SemanticRouter(BaseModel):
                 )
                 continue
             # Duplicate references share one hash, so every copy went with it.
-            route.references = [ref for ref in route.references if ref != reference]
+            # Edited in place: the list may empty here, which `Route` rejects on
+            # assignment, and emptied routes are dropped just below.
+            route.references[:] = [ref for ref in route.references if ref != reference]
 
         # A route whose last reference was just deleted has nothing left to match,
         # and `Route` rejects an empty reference list -- persisting one would write a

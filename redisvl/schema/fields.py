@@ -24,7 +24,7 @@ Common Vector Field Attributes (all algorithms):
 
 Algorithm-Specific Parameters:
     - FLAT: block_size (memory management for dynamic indices)
-    - HNSW: m, ef_construction, ef_runtime, epsilon (graph tuning)
+    - HNSW: m, ef_construction, ef_runtime, epsilon, rerank
     - SVS-VAMANA: graph_max_degree, construction_window_size, search_window_size,
                   compression, reduce, training_threshold (VAMANA graph algorithm
                   with Intel hardware optimization and vector compression)
@@ -34,7 +34,7 @@ References:
     - Vector Search: https://redis.io/docs/interact/search-and-query/advanced-concepts/vectors/
 """
 
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -57,7 +57,7 @@ VECTOR_NORM_MAP = {
 }
 
 
-class FieldTypes(str, Enum):
+class FieldTypes(StrEnum):
     TAG = "tag"
     TEXT = "text"
     NUMERIC = "numeric"
@@ -65,13 +65,13 @@ class FieldTypes(str, Enum):
     VECTOR = "vector"
 
 
-class VectorDistanceMetric(str, Enum):
+class VectorDistanceMetric(StrEnum):
     COSINE = "COSINE"
     L2 = "L2"
     IP = "IP"
 
 
-class VectorDataType(str, Enum):
+class VectorDataType(StrEnum):
     BFLOAT16 = "BFLOAT16"
     FLOAT16 = "FLOAT16"
     FLOAT32 = "FLOAT32"
@@ -80,13 +80,13 @@ class VectorDataType(str, Enum):
     UINT8 = "UINT8"
 
 
-class VectorIndexAlgorithm(str, Enum):
+class VectorIndexAlgorithm(StrEnum):
     FLAT = "FLAT"
     HNSW = "HNSW"
     SVS_VAMANA = "SVS-VAMANA"
 
 
-class CompressionType(str, Enum):
+class CompressionType(StrEnum):
     """Vector compression types for SVS-VAMANA algorithm"""
 
     LVQ4 = "LVQ4"
@@ -265,6 +265,9 @@ class HNSWVectorFieldAttributes(BaseVectorFieldAttributes):
     ef_runtime: int = Field(default=10)
     """Max top candidates during search (default: 10) - primary tuning parameter"""
 
+    rerank: bool | None = None
+    """Enable or disable disk HNSW reranking in Flex databases. Omit to leave RERANK unset."""
+
     epsilon: float = Field(default=0.01)
     """Range search boundary factor (default: 0.01)"""
 
@@ -311,6 +314,9 @@ class SVSVectorFieldAttributes(BaseVectorFieldAttributes):
                 f"Unsupported types: BFLOAT16, FLOAT64, INT8, UINT8."
             )
 
+        if self.training_threshold is not None and self.compression is None:
+            raise ValueError("training_threshold requires compression to be set")
+
         # Reduce validation: must be less than dims and only valid with LeanVec
         if self.reduce is not None:
             if self.reduce >= self.dims:
@@ -328,7 +334,7 @@ class SVSVectorFieldAttributes(BaseVectorFieldAttributes):
             if not self.compression.value.startswith("LeanVec"):
                 raise ValueError(
                     f"reduce parameter is only supported with LeanVec compression types. "
-                    f"Got compression={self.compression.value}. "
+                    f"Got compression={self.compression}. "
                     f"Either use LeanVec4x8/LeanVec8x8 or remove the reduce parameter."
                 )
 
@@ -591,6 +597,8 @@ class HNSWVectorField(BaseField):
                 "EPSILON": self.attrs.epsilon,
             }
         )
+        if self.attrs.rerank is not None:
+            field_data["RERANK"] = "TRUE" if self.attrs.rerank else "FALSE"
         return RedisVectorField(
             name,
             self.attrs.algorithm,
