@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
+from redis.client import NEVER_DECODE
 from redis.cluster import RedisCluster
 from redis.commands.search import AsyncSearch, Search
 
@@ -59,13 +60,18 @@ def test_cluster_query_on_resp3():
         {"id": "test:1", "t": "foo"}
     ]
     assert index.query(CountQuery(FilterExpression("*"))) == 1
+    for call in index._redis_client.execute_command.call_args_list:
+        assert call.kwargs.get(NEVER_DECODE) is True
 
 
 @pytest.mark.asyncio
 async def test_async_cluster_query_on_resp3():
     index = _resp3_cluster_index(AsyncSearchIndex, AsyncRedisCluster, AsyncSearch)
+    client = await index._get_client()
 
     assert await index.query(FilterQuery(filter_expression="@t:{foo}")) == [
         {"id": "test:1", "t": "foo"}
     ]
     assert await index.query(CountQuery(FilterExpression("*"))) == 1
+    for call in client.execute_command.call_args_list:
+        assert call.kwargs.get(NEVER_DECODE) is True

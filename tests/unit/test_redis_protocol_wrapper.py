@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from redis.cluster import ClusterPipeline
 
-from redisvl.utils.redis_protocol import get_protocol_version
+from redisvl.utils.redis_protocol import get_protocol_version, get_search_options
 
 
 def test_get_protocol_version_handles_missing_nodes_manager():
@@ -48,24 +48,11 @@ def test_get_protocol_version_with_none_client():
     assert result is None
 
 
-def test_protocol_version_affects_never_decode():
+def test_get_search_options_never_decodes():
     """
-    Test that None protocol version results in NEVER_DECODE being set.
-    This is the actual behavior in redisvl code.
+    Hand-built FT.SEARCH calls always ask the connection for raw bytes,
+    whatever the protocol, so vector values survive decode_responses=True.
     """
     from redis.client import NEVER_DECODE
 
-    mock_pipeline = Mock(spec=ClusterPipeline)
-    if hasattr(mock_pipeline, "nodes_manager"):
-        delattr(mock_pipeline, "nodes_manager")
-
-    protocol = get_protocol_version(mock_pipeline)
-
-    # This simulates the code in index.py and utils.py
-    options = {}
-    if protocol not in ["3", 3]:
-        options[NEVER_DECODE] = True
-
-    # When protocol is None, NEVER_DECODE should be set
-    assert protocol is None
-    assert NEVER_DECODE in options
+    assert get_search_options() == {NEVER_DECODE: True}
