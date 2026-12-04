@@ -166,12 +166,6 @@ class Tag(FilterField):
     # is arbitrary; only the contradiction matters.
     _NO_MATCH_TAG = "redisvl_no_match"
 
-    # RediSearch has no empty tag set: `@f:{}` is a syntax error, and an empty
-    # collection of tags selects no tag at all. So it is rendered as a
-    # contradiction over this value, which no document can satisfy. The value
-    # is arbitrary; only the contradiction matters.
-    _NO_MATCH_TAG = "redisvl_no_match"
-
     def _set_tag_value(
         self, other: list[str] | set[str] | str | None, operator: FilterOperator
     ):
@@ -755,10 +749,11 @@ class Num(FilterField):
 # separators, whose escape the query parser and the indexer both read as joining
 # the character into the term, and the backslash itself. The underscore is not
 # a separator, but its escape stays too: the indexer keeps it in the term, and
-# under DIALECT 1 the parser drops a bare `_` from a phrase. The quote is left
+# under DIALECT 1 the parser drops a `_` that stands alone as a term of a
+# phrase. The quote is left
 # out because escaping one is what moves a phrase's end, and the tab because the
 # indexer drops an escaped tab. The MCP filter backstop accepts a phrase only if
-# its escapes come from this set, so the two must change together.
+# its escapes come from this set, and reads it from here.
 _PHRASE_ESCAPABLE = frozenset(" !#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 # Control characters, which the indexer drops from a term. The tab separates
@@ -792,8 +787,8 @@ def _phrase_value(value: str) -> str:
       parser would misread some: it ends the phrase at a quote, keeps a `$`
       inside the term, and under DIALECT 1 rejects `:`, `@`, `-` and a dozen
       more as syntax.
-    - A bare `_` is escaped, since DIALECT 1 drops a bare one from a phrase
-      while the indexer kept it in the term.
+    - A bare `_` is escaped, since DIALECT 1 drops one that stands alone as a
+      term of the phrase, while the indexer kept it.
 
     Some stored text stays out of reach. An escaped quote cannot be carried,
     and the parser reads an escaped backslash differently from the indexer:
@@ -861,7 +856,10 @@ class Text(FilterField):
         ``ValueError``, since it could match no document with ``==`` and
         would match every document with ``!=``. So does a value holding a
         NUL, because the indexer stops reading text there. Stopwords are not
-        checked, as they depend on the index. ``%`` is the pattern operator
+        checked, as they depend on the index: under DIALECT 1 a phrase that
+        starts with one is a syntax error, and under later dialects a phrase
+        of nothing but stopwords matches no document with ``==`` and every
+        document with ``!=``. ``%`` is the pattern operator
         and interpolates its value untouched.
 
         An empty string raises ``ValueError``; pass ``None`` for no constraint.
@@ -918,7 +916,8 @@ class Text(FilterField):
             other (str): The text value to filter on.
 
         Raises:
-            ValueError: If the value leaves no searchable term.
+            ValueError: If the value is empty, holds a NUL, or leaves no
+                searchable term.
 
         .. code-block:: python
 
@@ -940,7 +939,8 @@ class Text(FilterField):
             other (str): The text value to filter on.
 
         Raises:
-            ValueError: If the value leaves no searchable term.
+            ValueError: If the value is empty, holds a NUL, or leaves no
+                searchable term.
 
         .. code-block:: python
 

@@ -643,8 +643,8 @@ def phrase_index(client, worker_id):
     [
         # An escaped separator, which the indexer joins into one term.
         ("foo\\-bar", "foo bar"),
-        # An escaped underscore, which DIALECT 1 would drop if left bare.
-        ("hello \\_ world", "hello world"),
+        # A lone underscore, which DIALECT 1 drops from a phrase unless escaped.
+        ("hello _ world", "hello world"),
         # Escaped letters, whose backslashes the indexer drops.
         ("Users\\bob", "Users bob"),
         # A control character, which the indexer drops.

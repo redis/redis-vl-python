@@ -128,7 +128,7 @@ def _parse_expression(value: dict[str, Any], schema: IndexSchema) -> FilterExpre
         try:
             return _parse_text_expression(field_name, normalized_op, operand)
         except ValueError as exc:
-            # `Text` refuses a phrase value that leaves no term to match.
+            # `Text` refuses a value it cannot render as a phrase.
             raise RedisVLMCPError(
                 str(exc), code=MCPErrorCode.INVALID_FILTER, retryable=False
             ) from exc
