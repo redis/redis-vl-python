@@ -82,8 +82,8 @@ def _decode_attributes_from_langcache(attributes: dict[str, Any]) -> dict[str, A
 class LangCacheSemanticCache(BaseLLMCache):
     """LLM Cache implementation using the LangCache managed service.
 
-    .. deprecated::
-        The Redis LangCache service is approaching end of life, and this class
+    .. warning::
+        ``LangCacheSemanticCache`` is deprecated. The Redis LangCache service is approaching end of life, and this class
         will be removed in a future release. Use :class:`SemanticCache` with a
         Redis 8 database, or, for a managed service, `Redis Iris Playbooks
         <https://redis.io/agent-playbooks/>`_ through the `redis-iris
