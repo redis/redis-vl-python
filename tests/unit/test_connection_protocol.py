@@ -270,3 +270,38 @@ def test_get_async_redis_connection_warning_names_the_replacement():
 
     assert "RedisConnectionFactory.build_async_redis_client" in str(record[0].message)
     assert record[0].filename == __file__
+
+
+@pytest.mark.parametrize(
+    "url, extra_kwargs, expected_class",
+    [
+        ("redis://localhost:6379", {}, "AsyncRedis"),
+        ("redis://localhost:7001", {"cluster": True}, "AsyncRedisCluster"),
+        ("redis+sentinel://localhost:26379/mymaster", {}, "AsyncRedis"),
+    ],
+    ids=["standalone", "cluster-keyword", "sentinel"],
+)
+def test_build_async_redis_client_constructs_every_client_kind_unmocked(
+    url, extra_kwargs, expected_class
+):
+    """Real constructors, no server: each client class accepts the identity
+    keyword it is given on the installed redis-py.
+
+    redis-py 7.2-7.4 take driver_info on AsyncRedis and on connections but
+    not on AsyncRedisCluster, so a single choice for all of them breaks one.
+    """
+    from redis.asyncio import Redis as AsyncRedis
+    from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
+
+    classes = {"AsyncRedis": AsyncRedis, "AsyncRedisCluster": AsyncRedisCluster}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        client = RedisConnectionFactory.build_async_redis_client(
+            url, lib_name="mylib_v1.0", **extra_kwargs
+        )
+
+    assert isinstance(client, classes[expected_class])
+    if isinstance(client, AsyncRedis):
+        assert _handshake_name(
+            client.connection_pool.connection_kwargs
+        ) == make_lib_name("mylib_v1.0")

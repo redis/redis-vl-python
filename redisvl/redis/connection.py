@@ -1,3 +1,4 @@
+import functools
 import inspect
 import os
 from collections.abc import Mapping
@@ -269,7 +270,20 @@ def make_lib_name(*args) -> str:
     return f"redis-py({custom_libs})"
 
 
-def _set_handshake_identity(kwargs: dict[str, Any]) -> None:
+@functools.lru_cache(maxsize=None)
+def _accepts_driver_info(cls: type) -> bool:
+    """Whether ``cls`` takes redis-py's ``driver_info`` keyword.
+
+    redis-py 7.2 added it to ``Redis`` and the connection classes, but its
+    async ``RedisCluster`` only accepts it from 8.0, so each client class is
+    asked separately.
+    """
+    if DriverInfo is None:
+        return False
+    return "driver_info" in inspect.signature(cls).parameters
+
+
+def _set_handshake_identity(kwargs: dict[str, Any], target: type) -> None:
     """Make every connection a client opens report RedisVL and its wrapper.
 
     redis-py sends ``CLIENT SETINFO LIB-NAME`` each time it opens a
@@ -279,16 +293,17 @@ def _set_handshake_identity(kwargs: dict[str, Any]) -> None:
     runs on.
 
     Consumes ``lib_name`` (the wrapper's name) from ``kwargs`` and replaces it
-    with the composed ``redis-py(redisvl_v...;<wrapper>)`` name, as a
-    ``DriverInfo`` where redis-py has one, so that redis-py does not warn that
-    ``lib_name`` is deprecated. A ``driver_info`` the caller passed is left
-    as it is.
+    with the composed ``redis-py(redisvl_v...;<wrapper>)`` name. It goes as a
+    ``DriverInfo`` when ``target``, the class that receives ``kwargs``,
+    accepts one, so that redis-py 8.1 does not warn that ``lib_name`` is
+    deprecated, and as ``lib_name`` otherwise. A ``driver_info`` the caller
+    passed is left as it is.
     """
     lib_name = kwargs.pop("lib_name", None)
     if "driver_info" in kwargs:
         return
     composed = make_lib_name(lib_name)
-    if DriverInfo is not None:
+    if _accepts_driver_info(target):
         kwargs["driver_info"] = DriverInfo(name=composed)
     else:
         kwargs["lib_name"] = composed
@@ -973,19 +988,20 @@ class RedisConnectionFactory:
         url = redis_url or get_address_from_env()
         # Keep sync and async clients on the same backward-compatible default.
         kwargs.setdefault("protocol", 2)
-        _set_handshake_identity(kwargs)
-
         if url.startswith("redis+sentinel"):
             # The Sentinel pool hands its kwargs to every connection, and an
             # async connection rejects 'cluster' at the first command.
             kwargs.pop("cluster", None)
+            _set_handshake_identity(kwargs, AsyncAbstractConnection)
             return RedisConnectionFactory._redis_sentinel_client(
                 url, AsyncRedis, **kwargs
             )
         # Neither async client accepts 'cluster', so strip it on both paths.
         cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(url, **kwargs)
         if is_cluster_url(url, **kwargs):
+            _set_handshake_identity(cleaned_kwargs, AsyncRedisCluster)
             return AsyncRedisCluster.from_url(cleaned_url, **cleaned_kwargs)
+        _set_handshake_identity(cleaned_kwargs, AsyncRedis)
         return AsyncRedis.from_url(cleaned_url, **cleaned_kwargs)
 
     @staticmethod
