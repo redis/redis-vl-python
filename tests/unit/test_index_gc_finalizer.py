@@ -25,6 +25,8 @@ import gc
 import weakref
 from unittest import mock
 
+import pytest
+
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.schema import IndexSchema
 
@@ -51,6 +53,22 @@ def collect():
     """Run a couple of GC passes so collection is not order-dependent."""
     for _ in range(3):
         gc.collect()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def frozen_heap():
+    """Leave the heap these tests did not create out of every collection.
+
+    A worker reaches this module holding torch, transformers and every earlier
+    test's objects, and each gc.collect() would walk all of them. Freezing
+    moves them to the permanent generation, so collections and
+    gc.get_objects() see only what these tests allocate, which is all they
+    assert on.
+    """
+    gc.collect()
+    gc.freeze()
+    yield
+    gc.unfreeze()
 
 
 def count_live(cls) -> int:

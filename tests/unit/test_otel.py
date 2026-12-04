@@ -126,8 +126,9 @@ def test_without_an_sdk_redisvl_configures_nothing_and_costs_microseconds():
     proxies, never initialise redis-py's observability, and record nothing.
 
     Runs in a fresh interpreter so no other test's SDK is configured. The
-    instrumented path measured about 2 us on an Apple M4 Pro; the bound only
-    catches gross regressions on loaded CI runners.
+    instrumented path measured about 2 us on an Apple M4 Pro, and 26-28 us on
+    CI runners running four test workers on two physical cores. The bound only
+    catches gross regressions.
     """
     pytest.importorskip("opentelemetry")
     code = textwrap.dedent("""
@@ -166,7 +167,7 @@ def test_without_an_sdk_redisvl_configures_nothing_and_costs_microseconds():
         ).stdout
     )
 
-    assert result.pop("seconds_per_call") < 25e-6
+    assert result.pop("seconds_per_call") < 50e-6
     assert result == {
         "recording": False,
         "tracer_provider": "ProxyTracerProvider",
