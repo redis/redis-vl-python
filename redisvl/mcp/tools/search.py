@@ -461,6 +461,11 @@ def _reject_escapable_filter(caller: FilterExpression) -> None:
             # backslash instead would misread `\\` -- a literal backslash -- as
             # protecting whatever follows it, and a real delimiter after one
             # would slip through unnoticed.
+            if position + 1 == len(rendered):
+                # Nothing of the caller's is left to escape, so the backslash
+                # would escape the `)` the merge appends to close the group.
+                escaped = True
+                break
             position += 2
             continue
 
