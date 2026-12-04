@@ -1,6 +1,7 @@
 import inspect
 import os
 from collections.abc import Mapping
+from itertools import zip_longest
 from typing import Any, TypeVar, overload
 from urllib.parse import unquote, unquote_plus, urlparse
 from warnings import warn
@@ -162,10 +163,10 @@ def is_version_gte(version1: str, version2: str) -> bool:
     v1_parts = [int(part) for part in version1.split(".")]
     v2_parts = [int(part) for part in version2.split(".")]
     # Missing trailing parts count as zero, so "8.2" equals "8.2.0".
-    width = max(len(v1_parts), len(v2_parts))
-    v1_parts += [0] * (width - len(v1_parts))
-    v2_parts += [0] * (width - len(v2_parts))
-    return v1_parts >= v2_parts
+    for v1, v2 in zip_longest(v1_parts, v2_parts, fillvalue=0):
+        if v1 != v2:
+            return v1 > v2
+    return True
 
 
 def unpack_redis_modules(module_list: list[dict[str, Any]]) -> dict[str, Any]:
