@@ -750,10 +750,10 @@ class Num(FilterField):
 # the character into the term, and the backslash itself. The underscore is not
 # a separator, but its escape stays too: the indexer keeps it in the term, and
 # under DIALECT 1 the parser drops a `_` that stands alone as a term of a
-# phrase. The quote is left
-# out because escaping one is what moves a phrase's end, and the tab because the
-# indexer drops an escaped tab. The MCP filter backstop accepts a phrase only if
-# its escapes come from this set, and reads it from here.
+# phrase. The quote is left out because escaping one is what moves a phrase's
+# end, and the tab because the indexer drops an escaped tab. The MCP filter
+# backstop accepts a phrase only if its escapes come from this set, and reads
+# it from here.
 _PHRASE_ESCAPABLE = frozenset(" !#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 # Control characters, which the indexer drops from a term. The tab separates
@@ -859,8 +859,8 @@ class Text(FilterField):
         checked, as they depend on the index: under DIALECT 1 a phrase that
         starts with one is a syntax error, and under later dialects a phrase
         of nothing but stopwords matches no document with ``==`` and every
-        document with ``!=``. ``%`` is the pattern operator
-        and interpolates its value untouched.
+        document with ``!=``. ``%`` is the pattern operator and interpolates
+        its value untouched.
 
         An empty string raises ``ValueError``; pass ``None`` for no constraint.
     """
