@@ -201,3 +201,33 @@ def test_caller_supplied_driver_info_is_respected(redis_url):
             await client.aclose()
 
     assert asyncio.run(lib_name()) == "custom-name"
+
+
+@pytest.mark.parametrize(
+    "url_suffix, extra_kwargs, expected",
+    [
+        ("", {"lib_version": "custom"}, "custom"),
+        ("?lib_version=from-url", {"lib_version": "kw"}, "from-url"),
+    ],
+    ids=["keyword", "url-wins"],
+)
+async def test_an_explicit_lib_version_reaches_every_connection(
+    redis_url, url_suffix, extra_kwargs, expected
+):
+    """The handshake identity carries the caller's lib_version rather than
+    redis-py's own. (redis-py 8.1 deprecates the lib_version keyword itself.)"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        client = RedisConnectionFactory.build_async_redis_client(
+            f"{redis_url}{url_suffix}", lib_name="mylib_v1.0", **extra_kwargs
+        )
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            infos = await _lib_names_of_concurrent_connections(client)
+        assert [info["lib-ver"] for info in infos] == [expected] * len(infos)
+        assert {info["lib-name"] for info in infos} == {
+            f"redis-py(redisvl_v{__version__};mylib_v1.0)"
+        }
+    finally:
+        await client.aclose()

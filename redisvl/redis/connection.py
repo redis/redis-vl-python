@@ -3,7 +3,7 @@ import inspect
 import os
 from collections.abc import Mapping
 from typing import Any, TypeVar, overload
-from urllib.parse import unquote, unquote_plus, urlparse
+from urllib.parse import parse_qs, unquote, unquote_plus, urlparse
 from warnings import warn
 
 from redis import Redis, RedisCluster
@@ -283,7 +283,9 @@ def _accepts_driver_info(cls: type) -> bool:
     return "driver_info" in inspect.signature(cls).parameters
 
 
-def _set_handshake_identity(kwargs: dict[str, Any], target: type) -> None:
+def _set_handshake_identity(
+    kwargs: dict[str, Any], target: type, url: str | None = None
+) -> None:
     """Make every connection a client opens report RedisVL and its wrapper.
 
     redis-py sends ``CLIENT SETINFO LIB-NAME`` each time it opens a
@@ -298,15 +300,27 @@ def _set_handshake_identity(kwargs: dict[str, Any], target: type) -> None:
     accepts one, so that redis-py 8.1 does not warn that ``lib_name`` is
     deprecated, and as ``lib_name`` otherwise. A ``driver_info`` the caller
     passed is left as it is.
+
+    redis-py ignores ``lib_version`` once it has a ``DriverInfo``, so the
+    effective ``lib_version`` is carried into it: the one in ``url``'s query
+    string if there is one, because ``from_url`` lets the URL win, else the
+    keyword, where ``None`` stops ``LIB-VER`` being sent. Pass ``url`` only
+    when the client is built with ``from_url``.
     """
     lib_name = kwargs.pop("lib_name", None)
     if "driver_info" in kwargs:
         return
     composed = make_lib_name(lib_name)
-    if _accepts_driver_info(target):
-        kwargs["driver_info"] = DriverInfo(name=composed)
-    else:
+    if not _accepts_driver_info(target):
         kwargs["lib_name"] = composed
+        return
+    driver_kwargs: dict[str, Any] = {"name": composed}
+    if "lib_version" in kwargs:
+        driver_kwargs["lib_version"] = kwargs.pop("lib_version")
+    url_lib_version = parse_qs(urlparse(url).query).get("lib_version") if url else None
+    if url_lib_version:
+        driver_kwargs["lib_version"] = url_lib_version[0]
+    kwargs["driver_info"] = DriverInfo(**driver_kwargs)
 
 
 def _identify_client(client: SyncRedisClient, lib_name: str | None = None) -> None:
@@ -999,9 +1013,9 @@ class RedisConnectionFactory:
         # Neither async client accepts 'cluster', so strip it on both paths.
         cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(url, **kwargs)
         if is_cluster_url(url, **kwargs):
-            _set_handshake_identity(cleaned_kwargs, AsyncRedisCluster)
+            _set_handshake_identity(cleaned_kwargs, AsyncRedisCluster, cleaned_url)
             return AsyncRedisCluster.from_url(cleaned_url, **cleaned_kwargs)
-        _set_handshake_identity(cleaned_kwargs, AsyncRedis)
+        _set_handshake_identity(cleaned_kwargs, AsyncRedis, cleaned_url)
         return AsyncRedis.from_url(cleaned_url, **cleaned_kwargs)
 
     @staticmethod

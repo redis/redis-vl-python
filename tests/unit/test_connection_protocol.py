@@ -305,3 +305,62 @@ def test_build_async_redis_client_constructs_every_client_kind_unmocked(
         assert _handshake_name(
             client.connection_pool.connection_kwargs
         ) == make_lib_name("mylib_v1.0")
+
+
+_AS_REDIS_PY_DOES = object()
+
+
+def _sent_lib_version(connection_kwargs_or_connection):
+    """The LIB-VER a connection will send, on any supported redis-py."""
+    obj = connection_kwargs_or_connection
+    get = obj.get if isinstance(obj, dict) else lambda k, d=None: getattr(obj, k, d)
+    driver_info = get("driver_info")
+    if driver_info is not None:
+        return driver_info.lib_version
+    return get("lib_version")
+
+
+@pytest.mark.parametrize(
+    "url, extra_kwargs, expected",
+    [
+        ("redis://localhost:6379", {"lib_version": "custom"}, "custom"),
+        # redis-py 8.1 sends no LIB-VER for None; 7.2-7.4 send their own.
+        ("redis://localhost:6379", {"lib_version": None}, _AS_REDIS_PY_DOES),
+        (
+            "redis://localhost:6379?lib_version=from-url",
+            {"lib_version": "kw"},
+            "from-url",
+        ),
+        (
+            "redis+sentinel://localhost:26379/mymaster",
+            {"lib_version": "custom"},
+            "custom",
+        ),
+        (
+            "redis://localhost:7001",
+            {"cluster": True, "lib_version": "custom"},
+            "custom",
+        ),
+    ],
+    ids=["keyword", "none", "url-wins", "sentinel", "cluster"],
+)
+def test_an_explicit_lib_version_survives_the_handshake_identity(
+    url, extra_kwargs, expected
+):
+    """The composed name must not replace the caller's lib_version: a
+    generated DriverInfo would otherwise send redis-py's own version."""
+    with warnings.catch_warnings():
+        # redis-py 8.1 deprecates the lib_version keyword itself.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        client = RedisConnectionFactory.build_async_redis_client(
+            url, lib_name="mylib_v1.0", **extra_kwargs
+        )
+        pool = getattr(client, "connection_pool", None)
+        target = pool.make_connection() if pool else client.connection_kwargs
+        if expected is _AS_REDIS_PY_DOES:
+            from redis.asyncio import Redis as AsyncRedis
+
+            plain = AsyncRedis.from_url(url, **extra_kwargs)
+            expected = _sent_lib_version(plain.connection_pool.make_connection())
+
+    assert _sent_lib_version(target) == expected
