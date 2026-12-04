@@ -2089,7 +2089,7 @@ class SearchIndex(BaseSearchIndex):
         """
         all_results = []
         search = self._redis_client.ft(self.schema.index.name)
-        options = get_search_options(self._redis_client)
+        options = get_search_options()
 
         for i in range(0, len(queries), batch_size):
             batch_queries = queries[i : i + batch_size]
@@ -3441,7 +3441,7 @@ class AsyncSearchIndex(BaseSearchIndex):
         all_results = []
         client = await self._get_client()
         search = client.ft(self.schema.index.name)
-        options = get_search_options(client)
+        options = get_search_options()
 
         for i in range(0, len(queries), batch_size):
             batch_queries = queries[i : i + batch_size]

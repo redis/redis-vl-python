@@ -30,27 +30,13 @@ def get_protocol_version(client) -> str | None:
         return None
 
 
-def _redis_py_sets_never_decode_on_resp3() -> bool:
-    """redis-py 8.1+ sends FT.SEARCH with NEVER_DECODE on every protocol."""
-    from redis import __version__ as redis_py_version
-
-    try:
-        major, minor = (int(p) for p in redis_py_version.split(".")[:2])
-    except ValueError:
-        return True
-    return (major, minor) >= (8, 1)
-
-
-def get_search_options(client) -> dict:
+def get_search_options() -> dict:
     """Options for a hand-built ``execute_command(FT.SEARCH, ...)`` call.
 
-    Search replies can hold binary values such as vectors, so they must not be
-    decoded by the connection. redis-py 8.1+ requests that on every protocol;
-    older versions only did so on RESP2, so RESP3 is left alone there.
+    Search replies can hold binary values such as vectors, so the connection
+    must not decode them. The result parsers decode the text fields
+    themselves, on every protocol and redis-py version.
     """
     from redis.client import NEVER_DECODE
 
-    resp3 = get_protocol_version(client) in ["3", 3]
-    if resp3 and not _redis_py_sets_never_decode_on_resp3():
-        return {}
     return {NEVER_DECODE: True}

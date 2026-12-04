@@ -436,7 +436,7 @@ def cluster_search(
     args, built_query = client._mk_query_args(query, query_params=query_params)
     st = time.monotonic()
 
-    options = get_search_options(client.client)
+    options = get_search_options()
 
     node = client.client.get_default_node()
     res = client.execute_command(SEARCH_CMD, *args, **options, target_nodes=[node])
@@ -459,7 +459,7 @@ async def async_cluster_search(
     args, built_query = client._mk_query_args(query, query_params=query_params)
     st = time.monotonic()
 
-    options = get_search_options(client.client)
+    options = get_search_options()
 
     node = client.client.get_default_node()
     res = await client.execute_command(

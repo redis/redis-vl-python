@@ -9,7 +9,7 @@ from redisvl.exceptions import QueryValidationError, RedisSearchError, RedisVLEr
 from redisvl.index import AsyncSearchIndex
 from redisvl.query import TextQuery, VectorQuery
 from redisvl.query.query import FilterQuery
-from redisvl.redis.utils import convert_bytes
+from redisvl.redis.utils import array_to_buffer, convert_bytes
 from redisvl.schema import IndexSchema, StorageType
 from redisvl.schema.fields import VectorIndexAlgorithm
 
@@ -721,6 +721,49 @@ async def test_batch_query_with_multiple_batches(async_index):
     assert len(results) == 2
     assert results[0][0]["id"] == "rvl:1"
     assert results[1][0]["id"] == "rvl:2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", [2, 3])
+async def test_batch_query_returns_vectors_with_decode_responses(
+    redis_url, redis_test_name, protocol
+):
+    name = redis_test_name("batch_decode")
+    client = AsyncRedis.from_url(redis_url, protocol=protocol, decode_responses=True)
+    index = AsyncSearchIndex.from_dict(
+        {
+            "index": {"name": name, "prefix": f"{name}:"},
+            "fields": [
+                {"name": "test", "type": "tag"},
+                {
+                    "name": "embedding",
+                    "type": "vector",
+                    "attrs": {
+                        "dims": 3,
+                        "distance_metric": "cosine",
+                        "algorithm": "flat",
+                        "datatype": "float32",
+                    },
+                },
+            ],
+        },
+        redis_client=client,
+    )
+    await index.create(overwrite=True, drop=True)
+    try:
+        # -0.1 encodes as 0xcd..., which is not valid UTF-8.
+        vector = array_to_buffer([-0.1, 0.2, 0.3], "float32")
+        await index.load(
+            [{"id": "1", "test": "foo", "embedding": vector}], id_field="id"
+        )
+
+        query = FilterQuery("@test:{foo}", return_fields=["test", "embedding"])
+        (results,) = await index.batch_query([query])
+
+        assert [doc["test"] for doc in results] == ["foo"]
+    finally:
+        await index.delete(drop=True)
+        await client.aclose()
 
 
 @pytest.mark.asyncio
