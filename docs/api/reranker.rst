@@ -26,6 +26,18 @@ HFCrossEncoderReranker
    :members:
 
 
+AssetFeedReranker
+=================
+
+.. _assetfeedreranker_api:
+
+.. currentmodule:: redisvl.utils.rerank.assetfeed
+
+.. autoclass:: AssetFeedReranker
+   :show-inheritance:
+   :members:
+
+
 VoyageAIReranker
 ================
 

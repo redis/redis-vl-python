@@ -122,7 +122,7 @@ redisvl/
 - `SemanticRouter` - Route queries to topics/intents
 
 ### 4. Vectorizers (Optional Dependencies)
-- OpenAI, Azure OpenAI, Cohere, HuggingFace, Mistral, VoyageAI
+- OpenAI, Azure OpenAI, Cohere, HuggingFace, Mistral, VoyageAI, AssetFeed
 - Custom vectorizer support
 - Batch processing capabilities
 
