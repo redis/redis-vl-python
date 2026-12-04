@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
 
 from redisvl.exceptions import RedisVLError, SchemaValidationError
 from redisvl.mcp.config import MCPConfig
@@ -480,24 +481,48 @@ async def test_upsert_records_rejects_non_scalar_hash_values_before_load(value):
     assert server.index.load_calls == []
 
 
+def _wrapped(cause: Exception) -> RedisVLError:
+    error = RedisVLError("Failed to load data")
+    error.__cause__ = cause
+    return error
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("id_field", [None, "id"])
+@pytest.mark.parametrize(
+    "error, code, retryable",
+    [
+        pytest.param(
+            _wrapped(RedisConnectionError("down")),
+            MCPErrorCode.BACKEND_UNAVAILABLE,
+            True,
+            id="lost-connection",
+        ),
+        pytest.param(
+            TimeoutError(), MCPErrorCode.BACKEND_UNAVAILABLE, True, id="timeout"
+        ),
+        # Not worth retrying, but earlier commands in the pipeline may have run.
+        pytest.param(
+            _wrapped(ResponseError("WRONGTYPE")),
+            MCPErrorCode.INTERNAL_ERROR,
+            False,
+            id="reply-error",
+        ),
+    ],
+)
 async def test_upsert_records_surfaces_partial_write_possible_on_backend_failures(
-    id_field,
+    id_field, error, code, retryable
 ):
     server = FakeServer()
-    try:
-        raise RedisVLError("Failed to load data") from RedisConnectionError("down")
-    except RedisVLError as exc:
-        server.index.load_exception = exc
+    server.index.load_exception = error
 
     with pytest.raises(RedisVLMCPError) as exc_info:
         await upsert_records(
             server, records=[{"id": "a", "content": "alpha doc"}], id_field=id_field
         )
 
-    assert exc_info.value.code == MCPErrorCode.BACKEND_UNAVAILABLE
-    assert exc_info.value.retryable is True
+    assert exc_info.value.code == code
+    assert exc_info.value.retryable is retryable
     assert exc_info.value.metadata["partial_write_possible"] is True
     assert "may already have been written" in str(exc_info.value)
     assert ("without id_field" in str(exc_info.value)) is (id_field is None)
