@@ -161,7 +161,7 @@ def test_parse_filter_builds_exists_expression():
             {"field": "rating", "op": "in", "value": 4},
             "non-empty array",
         ),
-        # Through `in` as well, where a term-less item would silently match nothing.
+        # A term-less item inside `in` would otherwise silently match nothing.
         (
             "text value without a term",
             {"field": "content", "op": "in", "value": ["ok", "..."]},
@@ -185,7 +185,7 @@ def test_parse_filter_rejects_malformed_structured_filters(label, value, message
             {"field": "category", "op": "ne", "value": "science"},
             "(-@category:{science})",
         ),
-        # A tag `like` keeps its wildcard but escapes the rest of the value.
+        # A tag `like` keeps its `*` wildcard live and escapes the `-`.
         (
             {"field": "category", "op": "like", "value": "sci-fi*"},
             "@category:{sci\\-fi*}",
@@ -366,9 +366,8 @@ def test_merge_locked_filter_ands_a_multi_value_tag_in_caller_filter():
 @pytest.mark.parametrize(
     ("label", "rendered"),
     [
-        ("stray close paren", "@content:(a) | (-@category:{secret})"),
+        ("pipe after a balanced group", "@content:(a) | (-@category:{secret})"),
         ("unclosed group", "@content:(a( | (-@category:{secret})"),
-        ("stray close brace", "@category:{a} | @category:{secret}"),
         # These close the locked group early or leave it open without any
         # top-level `|`, so only the depth and bracket checks can refuse them. The
         # first rebalances by the end, so only the mid-scan depth check sees it.

@@ -296,45 +296,35 @@ async def test_upsert_records_supports_plain_writes_without_vector_configuration
 
 
 @pytest.mark.asyncio
-async def test_upsert_records_requires_supplied_vectors_without_server_side_embedding():
+@pytest.mark.parametrize(
+    ("request_kwargs", "message"),
+    [
+        # With nothing to embed, the caller must supply the vector.
+        ({}, "must include a non-empty 'embedding' field"),
+        # The caller asks for the supplied vector to be regenerated, which
+        # nothing here can do; keeping it would silently ignore the request.
+        (
+            {"skip_embedding_if_present": False, "embedding": [0.1] * 3},
+            "skip_embedding_if_present=false requires",
+        ),
+    ],
+)
+async def test_upsert_records_rejects_requests_needing_server_side_embedding(
+    request_kwargs, message
+):
     server = FakeServer(
         storage_type="hash",
         search_type="fulltext",
         include_vectorizer=False,
         include_embed_source=False,
     )
+    request_kwargs = dict(request_kwargs)
+    record = {"id": "alpha", "content": "alpha doc"}
+    if "embedding" in request_kwargs:
+        record["embedding"] = request_kwargs.pop("embedding")
 
-    with pytest.raises(RedisVLMCPError, match="embedding") as exc_info:
-        await upsert_records(
-            server,
-            records=[{"id": "alpha", "content": "alpha doc"}],
-            id_field="id",
-        )
-
-    assert exc_info.value.code == MCPErrorCode.INVALID_REQUEST
-    assert server.index.load_calls == []
-
-
-@pytest.mark.asyncio
-async def test_upsert_records_rejects_skip_embedding_false_without_server_side_embedding():
-    server = FakeServer(
-        storage_type="hash",
-        search_type="fulltext",
-        include_vectorizer=False,
-        include_embed_source=False,
-    )
-
-    # The caller asks for vectors to be regenerated, which nothing here can do.
-    # Keeping the supplied vector instead would silently ignore the request.
-    with pytest.raises(
-        RedisVLMCPError, match="skip_embedding_if_present=false requires"
-    ) as exc_info:
-        await upsert_records(
-            server,
-            records=[{"id": "alpha", "content": "alpha doc", "embedding": [0.1] * 3}],
-            id_field="id",
-            skip_embedding_if_present=False,
-        )
+    with pytest.raises(RedisVLMCPError, match=message) as exc_info:
+        await upsert_records(server, records=[record], id_field="id", **request_kwargs)
 
     assert exc_info.value.code == MCPErrorCode.INVALID_REQUEST
     assert server.index.load_calls == []
