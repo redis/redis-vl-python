@@ -125,9 +125,11 @@ def test_without_an_sdk_redisvl_configures_nothing_and_costs_microseconds():
     """With the API alone, RedisVL must leave the global providers as the API's
     proxies, never initialise redis-py's observability, and record nothing.
 
-    Runs in a fresh interpreter so no other test's SDK is configured. The
-    instrumented path measured about 2 us on an Apple M4 Pro; the bound only
-    catches gross regressions on loaded CI runners.
+    Runs in a fresh interpreter so no other test's SDK is configured. The cost
+    is measured against the same calls on the API's own no-op tracer and meter,
+    alternating short batches of each, so runner load slows both alike. The
+    ratio measured 1.3x on an Apple M4 Pro, idle and with every core busy;
+    the bound only catches gross regressions.
     """
     pytest.importorskip("opentelemetry")
     code = textwrap.dedent("""
@@ -135,15 +137,25 @@ def test_without_an_sdk_redisvl_configures_nothing_and_costs_microseconds():
         from opentelemetry import metrics, trace
         from redisvl.utils import otel
 
-        tracer = otel.get_tracer()
-        histogram = otel.get_meter().create_histogram("probe.overhead")
         attributes = {otel.CACHE_NAME: "cache", otel.CACHE_RESULT: "hit"}
 
-        def call():
-            with tracer.start_as_current_span("probe", attributes=attributes) as span:
-                histogram.record(0.001, attributes)
-                histogram.record(0.05, attributes)
-            return span
+        def instrumented(tracer, meter):
+            histogram = meter.create_histogram("probe.overhead")
+
+            def call():
+                with tracer.start_as_current_span("probe", attributes=attributes) as span:
+                    histogram.record(0.001, attributes)
+                    histogram.record(0.05, attributes)
+                return span
+
+            return call
+
+        call = instrumented(otel.get_tracer(), otel.get_meter())
+        baseline = instrumented(trace.NoOpTracer(), metrics.NoOpMeter("baseline"))
+        call_times, baseline_times = [], []
+        for _ in range(10):
+            call_times.append(timeit.timeit(call, number=2_000))
+            baseline_times.append(timeit.timeit(baseline, number=2_000))
 
         try:  # redis-py 7.2+
             from redis.observability import providers
@@ -156,8 +168,7 @@ def test_without_an_sdk_redisvl_configures_nothing_and_costs_microseconds():
             "tracer_provider": type(trace.get_tracer_provider()).__name__,
             "meter_provider": type(metrics.get_meter_provider()).__name__,
             "redis_py_initialised": redis_py_initialised,
-            "seconds_per_call": min(timeit.repeat(call, number=10_000, repeat=5))
-            / 10_000,
+            "cost_vs_noop": min(call_times) / min(baseline_times),
         }))
         """)
     result = json.loads(
@@ -166,7 +177,7 @@ def test_without_an_sdk_redisvl_configures_nothing_and_costs_microseconds():
         ).stdout
     )
 
-    assert result.pop("seconds_per_call") < 25e-6
+    assert result.pop("cost_vs_noop") < 3
     assert result == {
         "recording": False,
         "tracer_provider": "ProxyTracerProvider",
