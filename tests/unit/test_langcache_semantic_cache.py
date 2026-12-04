@@ -36,7 +36,8 @@ def mock_langcache_client():
 def test_construction_warns_langcache_is_deprecated():
     """The warning fires before argument validation, so it needs no SDK."""
     with pytest.warns(
-        DeprecationWarning, match="Use SemanticCache with a Redis 8 database"
+        DeprecationWarning,
+        match="Redis Iris Playbooks.*use SemanticCache with a Redis 8",
     ) as records:
         with pytest.raises(ValueError, match="cache_id is required"):
             LangCacheSemanticCache(cache_id="", api_key="test-key")
