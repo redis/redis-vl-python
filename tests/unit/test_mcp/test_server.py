@@ -1,4 +1,5 @@
 import asyncio
+import gc
 from types import SimpleNamespace
 
 import pytest
@@ -478,6 +479,75 @@ async def test_shutdown_after_stop_is_idempotent():
     await server.shutdown()
 
     assert server._lifecycle_state.name == "STOPPED"
+
+
+def test_server_restarts_on_a_second_event_loop():
+    """A server stopped on one loop must serve and stop again on another.
+
+    Shutdown waits on the drained event while requests are in flight, and a
+    second concurrent shutdown waits on the transition lock; both are the
+    contended paths that bind an asyncio primitive to its loop. The server
+    supports stop/start, and a second ``run()`` brings a new loop.
+    """
+    server = RedisVLMCPServer(_dummy_settings())
+
+    async def serve_then_stop():
+        # What startup() leaves behind, without loading a real config.
+        server._semaphore = asyncio.Semaphore(2)
+        server.config = _startup_config()
+        server._lifecycle_state = server._LifecycleState.RUNNING
+
+        release = asyncio.Event()
+
+        async def request():
+            await release.wait()
+            return "ok"
+
+        requests = [
+            asyncio.create_task(
+                server.run_guarded("test", request(), timeout_seconds=1)
+            )
+            for _ in range(2)
+        ]
+        await asyncio.sleep(0)  # admit both requests
+        shutdowns = [asyncio.create_task(server.shutdown()) for _ in range(2)]
+        await asyncio.sleep(0)  # both shutdowns now block, one per primitive
+        release.set()
+        # Bounded so a lost wakeup fails the test instead of hanging the run.
+        await asyncio.wait_for(asyncio.gather(*shutdowns), timeout=1)
+        return await asyncio.gather(*requests)
+
+    assert asyncio.run(serve_then_stop()) == ["ok", "ok"]
+    assert asyncio.run(serve_then_stop()) == ["ok", "ok"]
+
+
+def test_request_abandoned_with_its_loop_is_still_counted_out():
+    """A request whose loop closes without cleanup must not block shutdown.
+
+    Its coroutine is finalised later outside any loop, so the bookkeeping in
+    its ``finally`` cannot depend on a running loop.
+    """
+    server = RedisVLMCPServer(_dummy_settings())
+    loop = asyncio.new_event_loop()
+
+    async def admit_request():
+        server._semaphore = asyncio.Semaphore(1)
+        server.config = _startup_config()
+        server._lifecycle_state = server._LifecycleState.RUNNING
+        task = asyncio.ensure_future(
+            server.run_guarded("test", asyncio.Event().wait(), timeout_seconds=60)
+        )
+        await asyncio.sleep(0)
+        return task
+
+    task = loop.run_until_complete(admit_request())
+    assert server._active_requests == 1
+    loop.close()  # no task cleanup, as when a loop is discarded
+    del task
+    gc.collect()
+
+    assert server._active_requests == 0
+    asyncio.run(asyncio.wait_for(server.shutdown(), timeout=1))
 
 
 class _SlowInfoClient:
