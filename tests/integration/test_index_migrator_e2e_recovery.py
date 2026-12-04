@@ -548,8 +548,8 @@ def test_json_same_width_datatype_change_is_schema_only_end_to_end(
 def test_resume_with_prefix_change_moves_and_requantizes_keys_end_to_end(
     redis_url, client, worker_id, tmp_path, checkpoint
 ):
-    """Resuming before the key rename must rename every key exactly once and
-    re-encode it under the new prefix, whichever checkpoint it resumes from.
+    """Resuming before the key rename must rename every key and re-encode it
+    under the new prefix, whichever checkpoint it resumes from.
 
     ``manifest_prepared_source_dropped`` is a crash between dropping the source
     index and recording the drop in the manifest.

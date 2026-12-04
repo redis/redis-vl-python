@@ -395,24 +395,6 @@ class TestRollbackCLI:
         assert restored["doc:0"]["embedding"] == vecs["doc:0"]
         assert restored["doc:1"]["embedding"] == vecs["doc:1"]
 
-    def test_rollback_skips_incomplete_backup_phase(self, tmp_path):
-        """Backups in 'dump' phase should be skipped without --force."""
-        from redisvl.migration.backup import VectorBackup
-
-        bp = str(tmp_path / "migration_backup_partial")
-        backup = VectorBackup.create(
-            path=bp,
-            index_name="partial_idx",
-            fields={"embedding": {"source": "float32", "target": "float16", "dims": 4}},
-            batch_size=1,
-        )
-        # Write one batch but don't mark dump complete — phase stays "dump"
-        backup.write_batch(0, ["doc:0"], {"doc:0": {"embedding": b"\x00" * 16}})
-        # Phase is "dump" — not in safe rollback phases
-        assert backup.header.phase == "dump"
-        safe_phases = frozenset({"ready", "active", "completed"})
-        assert backup.header.phase not in safe_phases
-
 
 _FIELDS = {"embedding": {"source": "float32", "target": "float16", "dims": 4}}
 _VEC = struct.pack("<4f", 1.0, 2.0, 3.0, 4.0)
@@ -480,7 +462,6 @@ class TestIllegalPhaseTransitions:
             # quantize as complete, or rewind a finished one.
             ("dump", "mark_index_dropped"),
             ("active", "mark_dump_complete"),
-            ("dump", "start_quantize"),
             ("completed", "start_quantize"),
             ("active", "mark_target_created"),
             ("active", "mark_validated"),

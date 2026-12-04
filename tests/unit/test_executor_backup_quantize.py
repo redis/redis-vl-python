@@ -389,28 +389,42 @@ class TestMandatoryBackupEnforcement:
                 _require_backup_dir(str(backup_dir))
 
 
-class TestApplyCrashResume:
+def _checkpoint_identity_for(plan) -> dict:
+    from redisvl.migration.executor import _checkpoint_identity
+    from redisvl.migration.planner import MigrationPlanner
 
-    def _create_ready_backup(self, backup_path, plan=None):
-        from redisvl.migration.backup import VectorBackup
-        from redisvl.migration.executor import _checkpoint_identity
+    datatype_changes = MigrationPlanner.get_vector_datatype_changes(
+        plan.source.schema_snapshot,
+        plan.merged_target_schema,
+        rename_operations=plan.rename_operations,
+    )
+    return _checkpoint_identity(plan, datatype_changes)
 
-        plan = plan or _make_migration_plan()
-        datatype_changes = {
-            "embedding": {"source": "float32", "target": "float16", "dims": 4}
-        }
-        backup = VectorBackup.create(
-            path=backup_path,
-            index_name="idx",
-            fields=datatype_changes,
-            batch_size=1,
-            **_checkpoint_identity(plan, datatype_changes),
-        )
-        vec = _make_float32_vector(4)
-        backup.write_batch(0, ["doc:1"], {"doc:1": {"embedding": vec}})
+
+_DATATYPE_CHANGES = {"embedding": {"source": "float32", "target": "float16", "dims": 4}}
+
+
+def _write_backup_checkpoint(backup_path, *, index_name, plan, phase):
+    from redisvl.migration.backup import VectorBackup
+
+    backup = VectorBackup.create(
+        path=backup_path,
+        index_name=index_name,
+        fields=_DATATYPE_CHANGES,
+        batch_size=1,
+        **_checkpoint_identity_for(plan),
+    )
+    backup.write_batch(0, ["doc:1"], {"doc:1": {"embedding": _make_float32_vector(4)}})
+    if phase != "dump":
         backup.mark_dump_complete()
-        return backup
+    if phase == "completed":
+        backup.start_quantize()
+        backup.mark_batch_quantized(0)
+        backup.mark_complete()
+    return backup
 
+
+class TestApplyCrashResume:
     def test_ready_backup_with_live_source_drops_before_resume(self, tmp_path):
         from redisvl.migration.backup import VectorBackup
         from redisvl.migration.executor import MigrationExecutor, _resolve_backup_path
@@ -419,7 +433,9 @@ class TestApplyCrashResume:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        self._create_ready_backup(backup_path, plan)
+        _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
 
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
@@ -464,7 +480,9 @@ class TestApplyCrashResume:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        backup = self._create_ready_backup(backup_path, plan)
+        backup = _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
         backup.start_quantize()
         backup.mark_batch_quantized(0)
         backup.mark_complete()
@@ -508,7 +526,9 @@ class TestApplyCrashResume:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        backup = self._create_ready_backup(backup_path, plan)
+        backup = _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
         backup.start_quantize()
         backup.mark_batch_quantized(0)
         backup.mark_complete()
@@ -719,7 +739,9 @@ class TestApplyCrashResume:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        self._create_ready_backup(backup_path, plan)
+        _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
 
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock()
@@ -803,41 +825,6 @@ class TestApplyCrashResume:
         assert report.result == "succeeded"
         assert report.backup is not None
         assert report.backup.backup_paths == []
-
-
-def _checkpoint_identity_for(plan) -> dict:
-    from redisvl.migration.executor import _checkpoint_identity
-    from redisvl.migration.planner import MigrationPlanner
-
-    datatype_changes = MigrationPlanner.get_vector_datatype_changes(
-        plan.source.schema_snapshot,
-        plan.merged_target_schema,
-        rename_operations=plan.rename_operations,
-    )
-    return _checkpoint_identity(plan, datatype_changes)
-
-
-_DATATYPE_CHANGES = {"embedding": {"source": "float32", "target": "float16", "dims": 4}}
-
-
-def _write_backup_checkpoint(backup_path, *, index_name, plan, phase):
-    from redisvl.migration.backup import VectorBackup
-
-    backup = VectorBackup.create(
-        path=backup_path,
-        index_name=index_name,
-        fields=_DATATYPE_CHANGES,
-        batch_size=1,
-        **_checkpoint_identity_for(plan),
-    )
-    backup.write_batch(0, ["doc:1"], {"doc:1": {"embedding": _make_float32_vector(4)}})
-    if phase == "dump":
-        return
-    backup.mark_dump_complete()
-    if phase == "completed":
-        backup.start_quantize()
-        backup.mark_batch_quantized(0)
-        backup.mark_complete()
 
 
 def _write_manifest_checkpoint(backup_path, *, index_name, plan, phase, backup_dir):
@@ -984,7 +971,7 @@ class TestApplyResumeDecisions:
                     "kept": True,
                     "refused": True,
                 },
-                id="mid-quantize-manifest-without-redis-url-refuses",
+                id="dropped-manifest-without-redis-url-refuses",
             ),
             pytest.param(
                 None,
@@ -1012,7 +999,8 @@ class TestApplyResumeDecisions:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        bystander = backup_dir / "migration_backup_unrelated.header"
+        # Shares the backup prefix, so only an exact-suffix delete spares it.
+        bystander = Path(backup_path + "2.header")
         bystander.write_text("{}")
         if kind == "backup":
             _write_backup_checkpoint(
