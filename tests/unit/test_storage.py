@@ -211,6 +211,9 @@ class _SyncPipeline(_RecordingPipeline):
     def hgetall(self, key):
         self._queue(key)
 
+    def hset(self, name, mapping):
+        self._queue(name)
+
     def execute(self):
         return self._run()
 
@@ -224,6 +227,9 @@ class _AsyncPipeline(_RecordingPipeline):
 
     async def hgetall(self, key):
         self._queue(key)
+
+    async def hset(self, name, mapping):
+        self._queue(name)
 
     async def execute(self):
         return self._run()
@@ -275,3 +281,22 @@ async def test_write_rejects_mismatched_keys_before_writing(keys):
     with pytest.raises(ValueError, match="Length of keys"):
         await storage.awrite(client, iter(ITERABLE_OBJS), keys=iter(keys))
     client.pipeline.assert_not_called()
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["write", "awrite"])
+async def test_write_sends_each_batch_once_when_count_is_a_multiple(is_async):
+    pipe = (_AsyncPipeline if is_async else _SyncPipeline)({})
+    client = MagicMock()
+    client.pipeline.return_value = pipe
+    storage = HashStorage(index_schema=ITERABLE_SCHEMA)
+    objects = [{"title": t} for t in "abcd"]
+    keys = [f"t:{i}" for i in range(4)]
+
+    if is_async:
+        written = await storage.awrite(client, objects, keys=keys, batch_size=2)
+    else:
+        written = storage.write(client, objects, keys=keys, batch_size=2)
+
+    assert written == keys
+    # Each batch of two is sent as one pipeline execute.
+    assert pipe.batches == [["t:0", "t:1"], ["t:2", "t:3"]]
