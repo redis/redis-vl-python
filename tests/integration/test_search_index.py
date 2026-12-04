@@ -11,7 +11,7 @@ from redisvl.index import SearchIndex
 from redisvl.query import TextQuery, VectorQuery
 from redisvl.query.query import FilterQuery
 from redisvl.redis.connection import RedisConnectionFactory
-from redisvl.redis.utils import convert_bytes
+from redisvl.redis.utils import array_to_buffer, convert_bytes
 from redisvl.schema import IndexSchema, StorageType
 from redisvl.schema.fields import VectorIndexAlgorithm
 from tests.conftest import skip_if_no_redis_search
@@ -460,6 +460,46 @@ def test_search_index_load_preprocess(index):
 
     with pytest.raises(RedisVLError):
         index.load(data, id_field="id", preprocess=bad_preprocess)
+
+
+# decode_responses=True used to raise UnicodeDecodeError (#875); False checks
+# that the default client still gets the same record.
+@pytest.mark.parametrize("decode_responses", [False, True])
+def test_search_index_fetch_hash_vector(redis_url, redis_test_name, decode_responses):
+    # float32 0.1 packs to b"\xcd\xcc\xcc=", which is not valid UTF-8.
+    embedding = array_to_buffer([0.1, 0.1, 0.1, 0.1], "float32")
+    name = redis_test_name("fetch_hash_vector")
+    client = Redis.from_url(redis_url, decode_responses=decode_responses)
+    index = SearchIndex.from_dict(
+        {
+            "index": {"name": name, "prefix": name, "storage_type": "hash"},
+            "fields": [
+                {"name": "text", "type": "text"},
+                {
+                    "name": "embedding",
+                    "type": "vector",
+                    "attrs": {
+                        "algorithm": "flat",
+                        "dims": 4,
+                        "datatype": "float32",
+                        "distance_metric": "cosine",
+                    },
+                },
+            ],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True, drop=True)
+    try:
+        index.load(
+            [{"id": "1", "text": "hello", "embedding": embedding}], id_field="id"
+        )
+        res = index.fetch("1")
+        assert res["text"] == "hello"
+        assert res["embedding"] == embedding
+    finally:
+        index.delete(drop=True)
+        client.close()
 
 
 def test_no_id_field(index):
