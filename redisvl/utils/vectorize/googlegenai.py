@@ -1,10 +1,11 @@
+import functools
 import os
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ConfigDict
 from tenacity import (
     retry,
-    retry_if_not_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_random_exponential,
 )
@@ -13,6 +14,53 @@ from redisvl.utils.vectorize.base import BaseVectorizer
 
 if TYPE_CHECKING:
     from redisvl.extensions.cache.embeddings.embeddings import EmbeddingsCache
+
+# The status codes the google-genai SDK itself treats as retryable: request
+# timeout, rate limiting and server-side faults. Every other API error (a bad
+# key, a missing permission, an invalid argument) fails the same way on retry.
+_TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+@functools.cache
+def _transient_transport_errors() -> tuple[type[BaseException], ...]:
+    """Timeouts and dropped connections from each transport google-genai uses."""
+    # httpx and google-auth are dependencies of google-genai, which the
+    # constructor has already imported; aiohttp is an optional extra.
+    import httpx
+    from google.auth.exceptions import TransportError
+
+    errors: list[type[BaseException]] = [
+        httpx.TimeoutException,
+        httpx.NetworkError,
+        httpx.RemoteProtocolError,  # server closed the connection mid-request
+        TransportError,  # network failure while refreshing Vertex credentials
+        TimeoutError,
+        ConnectionError,
+    ]
+    try:
+        import aiohttp
+
+        errors.append(aiohttp.ClientConnectionError)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
+def _is_transient(error: BaseException) -> bool:
+    """Return whether a failed embed call is worth retrying."""
+    from google.genai.errors import APIError
+
+    if isinstance(error, APIError):
+        return error.code in _TRANSIENT_STATUS_CODES
+    return isinstance(error, _transient_transport_errors())
+
+
+_retry_transient = retry(
+    wait=wait_random_exponential(min=1, max=60),
+    stop=stop_after_attempt(6),
+    retry=retry_if_exception(_is_transient),
+    reraise=True,
+)
 
 
 class GoogleGenAIVectorizer(BaseVectorizer):
@@ -299,12 +347,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         if not all(isinstance(c, str) for c in contents):
             raise TypeError("Input contents must be a list of strings to embed.")
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_transient
     def _embed(self, content: str, **kwargs) -> list[float]:
         """Generate a vector embedding for a single string."""
         if not isinstance(content, str):
@@ -318,12 +361,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_transient
     def _embed_many(
         self, contents: list[str], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
@@ -339,12 +377,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             embeddings.extend(self._values(e) for e in batch_embeddings)
         return embeddings
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_transient
     async def _aembed(self, content: str, **kwargs) -> list[float]:
         """Asynchronously generate a vector embedding for a single string."""
         if not isinstance(content, str):
@@ -358,12 +391,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_transient
     async def _aembed_many(
         self, contents: list[str], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
