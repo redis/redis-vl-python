@@ -33,6 +33,15 @@ def mock_langcache_client():
         yield mock_create_client, mock_client
 
 
+def test_construction_warns_langcache_is_deprecated():
+    """The warning fires before argument validation, so it needs no SDK."""
+    with pytest.warns(DeprecationWarning, match="SemanticCache") as records:
+        with pytest.raises(ValueError, match="cache_id is required"):
+            LangCacheSemanticCache(cache_id="", api_key="test-key")
+
+    assert len([r for r in records if r.category is DeprecationWarning]) == 1
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("langcache") is None,
     reason="langcache package not installed",
