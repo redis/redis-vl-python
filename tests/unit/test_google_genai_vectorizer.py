@@ -58,10 +58,33 @@ class FakeEmbedContentConfig:
             setattr(self, field, kwargs.get(field))
 
 
-def _response_for(contents, config):
+class FakePart:
+    def __init__(self, text=None):
+        self.text = text
+
+
+class FakeContent:
+    def __init__(self, parts=None, role=None):
+        self.parts = parts
+        self.role = role
+
+
+def _text_of(item):
+    if isinstance(item, FakeContent):
+        return "".join(p.text for p in item.parts)
+    return item
+
+
+def _response_for(model, contents, config):
     dim = getattr(config, "output_dimensionality", None) if config else None
     items = [contents] if isinstance(contents, str) else list(contents)
-    return FakeEmbedResponse([FakeContentEmbedding(_vec(c, dim)) for c in items])
+    if model == "gemini-embedding-2" and all(isinstance(i, str) for i in items):
+        # gemini-embedding-2 aggregates a list of plain strings into a single
+        # embedding; only one Content per input yields one embedding each.
+        items = ["".join(items)]
+    return FakeEmbedResponse(
+        [FakeContentEmbedding(_vec(_text_of(c), dim)) for c in items]
+    )
 
 
 class FakeModels:
@@ -74,7 +97,7 @@ class FakeModels:
         )
         if self._client.raise_exc is not None:
             raise self._client.raise_exc
-        return _response_for(contents, config)
+        return _response_for(model, contents, config)
 
 
 class FakeAioModels:
@@ -87,7 +110,7 @@ class FakeAioModels:
         )
         if self._client.raise_exc is not None:
             raise self._client.raise_exc
-        return _response_for(contents, config)
+        return _response_for(model, contents, config)
 
 
 class FakeAio:
@@ -123,6 +146,8 @@ def fake_genai(monkeypatch):
     genai_mod = types.ModuleType("google.genai")
     types_mod = types.ModuleType("google.genai.types")
     types_mod.EmbedContentConfig = FakeEmbedContentConfig
+    types_mod.Content = FakeContent
+    types_mod.Part = FakePart
     genai_mod.Client = FakeClient
     genai_mod.types = types_mod
 
@@ -253,7 +278,12 @@ def test_embed_many_batches_and_preserves_order(fake_genai):
     ]
     client = FakeClient.instances[0]
     # calls[0] is the dimension probe; the rest are the batches.
-    assert [c["contents"] for c in client.calls[1:]] == [["a", "bb"], ["ccc", "dddd"]]
+    batches = [c["contents"] for c in client.calls[1:]]
+    assert all(isinstance(item, FakeContent) for b in batches for item in b)
+    assert [[_text_of(item) for item in b] for b in batches] == [
+        ["a", "bb"],
+        ["ccc", "dddd"],
+    ]
 
 
 def test_embed_many_empty_makes_no_api_calls(fake_genai):
@@ -279,10 +309,31 @@ async def test_aembed_many_uses_async_client(fake_genai):
     result = await vectorizer.aembed_many(["a", "bb", "ccc"], batch_size=2)
     assert result == [_vec("a", None), _vec("bb", None), _vec("ccc", None)]
     client = FakeClient.instances[0]
-    assert [c["contents"] for c in client.calls if c["async"]] == [
+    batches = [c["contents"] for c in client.calls if c["async"]]
+    assert all(isinstance(item, FakeContent) for b in batches for item in b)
+    assert [[_text_of(item) for item in b] for b in batches] == [
         ["a", "bb"],
         ["ccc"],
     ]
+
+
+def test_embed_many_one_embedding_per_input_on_gemini_embedding_2(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(
+        model="gemini-embedding-2", api_config={"api_key": "k"}
+    )
+    result = vectorizer.embed_many(["a", "bb", "ccc"], batch_size=3)
+    assert result == [_vec("a", None), _vec("bb", None), _vec("ccc", None)]
+
+
+@pytest.mark.asyncio
+async def test_aembed_many_one_embedding_per_input_on_gemini_embedding_2(
+    fake_genai,
+):
+    vectorizer = GoogleGenAIVectorizer(
+        model="gemini-embedding-2", api_config={"api_key": "k"}
+    )
+    result = await vectorizer.aembed_many(["a", "bb", "ccc"], batch_size=3)
+    assert result == [_vec("a", None), _vec("bb", None), _vec("ccc", None)]
 
 
 # --------------------------------------------------------------------------- #
