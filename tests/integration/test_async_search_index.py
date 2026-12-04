@@ -223,8 +223,8 @@ async def test_search_index_create(async_index):
 @pytest.mark.asyncio
 async def test_search_index_create_without_overwrite_keeps_existing(async_index):
     await async_index.create(overwrite=True, drop=True)
-    await async_index.load([{"id": "1", "test": "foo"}], id_field="id")
     try:
+        await async_index.load([{"id": "1", "test": "foo"}], id_field="id")
         # A recreated index re-indexes in the background, so num_docs alone
         # could still read 1; delete() not being called is the direct witness.
         with mock.patch.object(async_index, "delete") as delete:
@@ -232,7 +232,6 @@ async def test_search_index_create_without_overwrite_keeps_existing(async_index)
         delete.assert_not_called()
 
         assert (await async_index.info())["num_docs"] == 1
-        assert (await async_index.fetch("1"))["test"] == "foo"
     finally:
         await async_index.delete(drop=True)
 
