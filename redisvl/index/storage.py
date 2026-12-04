@@ -661,9 +661,10 @@ class HashStorage(BaseStorage):
         else:
             return await client.hgetall(key)  # type: ignore[return-value, misc]
 
-    # HGETALL answers a missing key with an empty hash rather than nil, and
-    # Redis never keeps an empty hash, so an empty result always means the
-    # key is absent. Reporting it as None matches JSON storage.
+    # HGETALL answers a missing key with an empty hash rather than nil. An
+    # empty reply means there are no live fields to return: the key is absent,
+    # or its last field has expired and Redis has not deleted the key yet.
+    # Either way there is no document, so report None, as JSON storage does.
 
     def get(
         self,
