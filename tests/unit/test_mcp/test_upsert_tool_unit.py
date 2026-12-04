@@ -316,6 +316,31 @@ async def test_upsert_records_requires_supplied_vectors_without_server_side_embe
 
 
 @pytest.mark.asyncio
+async def test_upsert_records_rejects_skip_embedding_false_without_server_side_embedding():
+    server = FakeServer(
+        storage_type="hash",
+        search_type="fulltext",
+        include_vectorizer=False,
+        include_embed_source=False,
+    )
+
+    # The caller asks for vectors to be regenerated, which nothing here can do.
+    # Keeping the supplied vector instead would silently ignore the request.
+    with pytest.raises(
+        RedisVLMCPError, match="skip_embedding_if_present=false requires"
+    ) as exc_info:
+        await upsert_records(
+            server,
+            records=[{"id": "alpha", "content": "alpha doc", "embedding": [0.1] * 3}],
+            id_field="id",
+            skip_embedding_if_present=False,
+        )
+
+    assert exc_info.value.code == MCPErrorCode.INVALID_REQUEST
+    assert server.index.load_calls == []
+
+
+@pytest.mark.asyncio
 async def test_upsert_records_accepts_supplied_vectors_without_server_side_embedding():
     server = FakeServer(
         storage_type="hash",
@@ -393,23 +418,31 @@ async def test_upsert_records_uses_batch_fallback_when_aembed_many_is_not_implem
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("records", "id_field", "message"),
+    ("request_kwargs", "message"),
     [
-        ([], None, "records must be a non-empty list"),
-        ("bad", None, "records must be a non-empty list"),
-        ([1], None, "records must contain only objects"),
-        ([{"content": "alpha"}], "id", "id_field 'id' must exist"),
+        ({"records": []}, "records must be a non-empty list"),
+        ({"records": "bad"}, "records must be a non-empty list"),
+        ({"records": [1]}, "records must contain only objects"),
+        (
+            {"records": [{"content": "alpha"}], "id_field": "id"},
+            "id_field 'id' must exist",
+        ),
+        ({"records": [{"id": "a"}], "id_field": ""}, "id_field must be a non-empty"),
+        ({"records": [{"id": "a"}], "id_field": 1}, "id_field must be a non-empty"),
+        (
+            {"records": [{"content": "alpha"}], "skip_embedding_if_present": "no"},
+            "skip_embedding_if_present must be a boolean",
+        ),
     ],
 )
-async def test_upsert_records_rejects_invalid_request_shapes(
-    records, id_field, message
-):
+async def test_upsert_records_rejects_invalid_request_shapes(request_kwargs, message):
     server = FakeServer()
 
     with pytest.raises(RedisVLMCPError, match=message) as exc_info:
-        await upsert_records(server, records=records, id_field=id_field)
+        await upsert_records(server, **request_kwargs)
 
     assert exc_info.value.code == MCPErrorCode.INVALID_REQUEST
+    assert server.index.load_calls == []
 
 
 @pytest.mark.asyncio

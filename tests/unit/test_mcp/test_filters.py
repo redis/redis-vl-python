@@ -85,51 +85,127 @@ def test_parse_filter_builds_exists_expression():
     assert _render_filter(parsed) == "(-ismissing(@content))"
 
 
-def test_parse_filter_rejects_unknown_field():
-    with pytest.raises(RedisVLMCPError) as exc_info:
-        parse_filter({"field": "missing", "op": "eq", "value": "science"}, _schema())
+@pytest.mark.parametrize(
+    ("label", "value", "message"),
+    [
+        ("not a string or object", ["category"], "must be a string or object"),
+        (
+            "two logical operators",
+            {"and": [{"field": "rating", "op": "gte", "value": 4}], "or": []},
+            "exactly one operator",
+        ),
+        (
+            "logical operator beside an atomic key",
+            {"not": {"field": "rating", "op": "gte", "value": 4}, "field": "rating"},
+            "exactly one operator",
+        ),
+        (
+            "not wrapping an array",
+            {"not": [{"field": "rating", "op": "gte", "value": 4}]},
+            "not filter must wrap",
+        ),
+        ("empty logical array", {"and": []}, "non-empty array"),
+        ("non-object logical child", {"or": ["@category:{secret}"]}, "children"),
+        ("empty field", {"field": " ", "op": "eq", "value": "x"}, "filter.field"),
+        ("missing op", {"field": "category", "value": "science"}, "filter.op"),
+        ("unknown field", {"field": "missing", "op": "eq", "value": "x"}, "Unknown"),
+        ("missing value", {"field": "category", "op": "eq"}, "filter.value"),
+        (
+            "unsupported field type",
+            {"field": "embedding", "op": "eq", "value": "x"},
+            "Unsupported filter field type",
+        ),
+        (
+            "unknown tag operator",
+            {"field": "category", "op": "contains", "value": "x"},
+            "Unsupported operator",
+        ),
+        (
+            "unknown text operator",
+            {"field": "content", "op": "gte", "value": "x"},
+            "Unsupported operator",
+        ),
+        (
+            "unknown numeric operator",
+            {"field": "rating", "op": "like", "value": 4},
+            "Unsupported operator",
+        ),
+        (
+            "empty string value",
+            {"field": "category", "op": "eq", "value": ""},
+            "non-empty string",
+        ),
+        (
+            "non-string value",
+            {"field": "content", "op": "eq", "value": 4},
+            "non-empty string",
+        ),
+        (
+            "non-numeric value",
+            {"field": "rating", "op": "gte", "value": "high"},
+            "must be numeric",
+        ),
+        # A bool is an int in Python, but never a meaningful numeric bound.
+        (
+            "bool numeric value",
+            {"field": "rating", "op": "eq", "value": True},
+            "must be numeric",
+        ),
+        (
+            "string where a list is needed",
+            {"field": "category", "op": "in", "value": "science"},
+            "non-empty array",
+        ),
+        (
+            "number where a list is needed",
+            {"field": "rating", "op": "in", "value": 4},
+            "non-empty array",
+        ),
+        # Through `in` as well, where a term-less item would silently match nothing.
+        (
+            "text value without a term",
+            {"field": "content", "op": "in", "value": ["ok", "..."]},
+            "no searchable term",
+        ),
+    ],
+)
+def test_parse_filter_rejects_malformed_structured_filters(label, value, message):
+    del label
+    with pytest.raises(RedisVLMCPError, match=message) as exc_info:
+        parse_filter(value, _schema())
 
     assert exc_info.value.code == MCPErrorCode.INVALID_FILTER
+    assert exc_info.value.retryable is False
 
 
-def test_parse_filter_rejects_unknown_operator():
-    with pytest.raises(RedisVLMCPError) as exc_info:
-        parse_filter(
-            {"field": "category", "op": "contains", "value": "science"}, _schema()
-        )
-
-    assert exc_info.value.code == MCPErrorCode.INVALID_FILTER
-
-
-def test_parse_filter_rejects_type_mismatch():
-    with pytest.raises(RedisVLMCPError) as exc_info:
-        parse_filter({"field": "rating", "op": "gte", "value": "high"}, _schema())
-
-    assert exc_info.value.code == MCPErrorCode.INVALID_FILTER
-
-
-def test_parse_filter_rejects_empty_logical_array():
-    with pytest.raises(RedisVLMCPError) as exc_info:
-        parse_filter({"and": []}, _schema())
-
-    assert exc_info.value.code == MCPErrorCode.INVALID_FILTER
-
-
-def test_parse_filter_rejects_a_text_value_without_a_term():
-    # Through `in` as well, where a term-less item would silently match nothing.
-    with pytest.raises(RedisVLMCPError) as exc_info:
-        parse_filter(
-            {"field": "content", "op": "in", "value": ["ok", "..."]}, _schema()
-        )
-
-    assert exc_info.value.code == MCPErrorCode.INVALID_FILTER
-
-
-def test_parse_filter_rejects_malformed_payload():
-    with pytest.raises(RedisVLMCPError) as exc_info:
-        parse_filter({"field": "category", "value": "science"}, _schema())
-
-    assert exc_info.value.code == MCPErrorCode.INVALID_FILTER
+@pytest.mark.parametrize(
+    ("value", "rendered"),
+    [
+        (
+            {"field": "category", "op": "ne", "value": "science"},
+            "(-@category:{science})",
+        ),
+        # A tag `like` keeps its wildcard but escapes the rest of the value.
+        (
+            {"field": "category", "op": "like", "value": "sci-fi*"},
+            "@category:{sci\\-fi*}",
+        ),
+        (
+            {"field": "content", "op": "ne", "value": "hello world"},
+            '(-@content:"hello world")',
+        ),
+        # A text `like` escapes field and token syntax while keeping the wildcard.
+        (
+            {"field": "content", "op": "like", "value": "a.b@c:d*"},
+            "@content:(a\\.b\\@c\\:d*)",
+        ),
+        ({"field": "rating", "op": "eq", "value": 4}, "@rating:[4 4]"),
+        ({"field": "rating", "op": "ne", "value": 4}, "(-@rating:[4 4])"),
+        ({"field": "rating", "op": "lte", "value": 4.5}, "@rating:[-inf 4.5]"),
+    ],
+)
+def test_parse_filter_renders_each_operator(value, rendered):
+    assert _render_filter(parse_filter(value, _schema())) == rendered
 
 
 @pytest.mark.parametrize(
@@ -293,6 +369,14 @@ def test_merge_locked_filter_ands_a_multi_value_tag_in_caller_filter():
         ("stray close paren", "@content:(a) | (-@category:{secret})"),
         ("unclosed group", "@content:(a( | (-@category:{secret})"),
         ("stray close brace", "@category:{a} | @category:{secret}"),
+        # These close the locked group early or leave it open without any
+        # top-level `|`, so only the depth and bracket checks can refuse them. The
+        # first rebalances by the end, so only the mid-scan depth check sees it.
+        ("closer with no opener", "@content:a) (-@category:{secret}"),
+        ("stray close bracket", "@category:{a}] (-@category:{secret})"),
+        ("unclosed range", "@rating:[4 +inf (-@category:{secret})"),
+        # An escaped `]` is a literal, so it cannot end the range span.
+        ("escaped bracket in a range", "@rating:[4 5\\]"),
         # A literal backslash does NOT escape what follows it, so this `|` is a
         # real union. Looking back one character would misread it as escaped.
         ("literal backslash then pipe", "@category:{a}\\\\|@category:{secret}"),
