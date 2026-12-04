@@ -412,3 +412,162 @@ class TestRollbackCLI:
         assert backup.header.phase == "dump"
         safe_phases = frozenset({"ready", "active", "completed"})
         assert backup.header.phase not in safe_phases
+
+
+_FIELDS = {"embedding": {"source": "float32", "target": "float16", "dims": 4}}
+_VEC = struct.pack("<4f", 1.0, 2.0, 3.0, 4.0)
+
+
+def _backup_in_phase(tmp_path, phase):
+    """Drive a one-batch VectorBackup through legal transitions to ``phase``."""
+    from redisvl.migration.backup import VectorBackup
+
+    backup = VectorBackup.create(
+        path=str(tmp_path / "bk"), index_name="idx", fields=_FIELDS, batch_size=1
+    )
+    steps = [
+        lambda: backup.write_batch(0, ["k"], {"k": {"embedding": _VEC}}),
+        backup.mark_dump_complete,
+        backup.mark_index_dropped,
+        backup.start_quantize,
+        lambda: backup.mark_batch_quantized(0),
+        backup.mark_complete,
+    ]
+    for step in steps:
+        if backup.header.phase == phase:
+            break
+        step()
+    assert backup.header.phase == phase
+    return backup
+
+
+def _manifest_in_phase(tmp_path, phase):
+    """Drive a two-worker manifest through legal transitions to ``phase``."""
+    from redisvl.migration.backup import MultiWorkerBackupManifest
+
+    manifest = MultiWorkerBackupManifest.create(
+        str(tmp_path / "bk"),
+        index_name="idx",
+        batch_size=1,
+        requested_workers=2,
+        key_slices=[["k:1"], ["k:2"]],
+        worker_backup_paths=[str(tmp_path / "w0"), str(tmp_path / "w1")],
+    )
+    steps = [
+        manifest.mark_index_dropped,
+        manifest.mark_keys_renamed,
+        manifest.mark_quantizing,
+        manifest.mark_quantized,
+        manifest.mark_target_created,
+        manifest.mark_validated,
+    ]
+    for step in steps:
+        if manifest.phase == phase:
+            break
+        step()
+    assert manifest.phase == phase
+    return manifest
+
+
+class TestIllegalPhaseTransitions:
+    """A refused transition must leave the checkpoint on disk untouched, so a
+    resume still sees the phase the migration really reached."""
+
+    @pytest.mark.parametrize(
+        "phase, transition",
+        [
+            # Each would let a resume treat a partial dump or an unfinished
+            # quantize as complete, or rewind a finished one.
+            ("dump", "mark_index_dropped"),
+            ("active", "mark_dump_complete"),
+            ("dump", "start_quantize"),
+            ("completed", "start_quantize"),
+            ("active", "mark_target_created"),
+            ("active", "mark_validated"),
+        ],
+    )
+    def test_vector_backup_refuses(self, tmp_path, phase, transition):
+        from redisvl.migration.backup import VectorBackup
+
+        backup = _backup_in_phase(tmp_path, phase)
+
+        with pytest.raises(ValueError, match="Cannot"):
+            getattr(backup, transition)()
+
+        assert backup.header.phase == phase
+        assert VectorBackup.load(str(tmp_path / "bk")).header.phase == phase
+
+    @pytest.mark.parametrize(
+        "phase, transition",
+        [
+            ("quantizing", "mark_index_dropped"),
+            ("prepared", "mark_keys_renamed"),
+            ("quantized", "mark_quantizing"),
+            ("index_dropped", "mark_quantized"),
+            ("quantizing", "mark_target_created"),
+            ("prepared", "mark_validated"),
+        ],
+    )
+    def test_manifest_refuses(self, tmp_path, phase, transition):
+        from redisvl.migration.backup import MultiWorkerBackupManifest
+
+        manifest = _manifest_in_phase(tmp_path, phase)
+
+        with pytest.raises(ValueError, match="Cannot"):
+            getattr(manifest, transition)()
+
+        assert manifest.phase == phase
+        assert MultiWorkerBackupManifest.load(str(tmp_path / "bk")).phase == phase
+
+
+def test_manifest_create_refuses_to_overwrite_existing(tmp_path):
+    from redisvl.migration.backup import MultiWorkerBackupManifest
+
+    _manifest_in_phase(tmp_path, "quantizing")
+
+    with pytest.raises(FileExistsError):
+        MultiWorkerBackupManifest.create(
+            str(tmp_path / "bk"),
+            index_name="idx",
+            batch_size=1,
+            requested_workers=1,
+            key_slices=[["other"]],
+            worker_backup_paths=[str(tmp_path / "w9")],
+        )
+
+    kept = MultiWorkerBackupManifest.load(str(tmp_path / "bk"))
+    assert kept.phase == "quantizing"
+    assert kept.key_slices == [["k:1"], ["k:2"]]
+
+
+@pytest.mark.parametrize(
+    "damage, expected_keys",
+    [
+        ("missing_data_file", []),
+        # A crash mid-append leaves a partial length prefix or a partial blob
+        # after the last complete batch; only complete batches are read.
+        ("truncated_length_prefix", [["k:0"]]),
+        ("truncated_blob", [["k:0"]]),
+    ],
+)
+def test_iter_batches_stops_at_missing_or_truncated_data(
+    tmp_path, damage, expected_keys
+):
+    from redisvl.migration.backup import VectorBackup
+
+    path = str(tmp_path / "bk")
+    backup = VectorBackup.create(
+        path=path, index_name="idx", fields=_FIELDS, batch_size=1
+    )
+    backup.write_batch(0, ["k:0"], {"k:0": {"embedding": _VEC}})
+    first_batch_end = os.path.getsize(path + ".data")
+    backup.write_batch(1, ["k:1"], {"k:1": {"embedding": _VEC}})
+    assert backup.header.dump_completed_batches == 2
+
+    if damage == "missing_data_file":
+        os.remove(path + ".data")
+    else:
+        cut = first_batch_end + (2 if damage == "truncated_length_prefix" else 4 + 3)
+        os.truncate(path + ".data", cut)
+
+    assert [keys for keys, _ in VectorBackup.load(path).iter_batches()] == expected_keys
