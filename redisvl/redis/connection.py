@@ -1,3 +1,4 @@
+import functools
 import inspect
 import os
 from collections.abc import Mapping
@@ -21,6 +22,13 @@ from redis.connection import SSLConnection, UnixDomainSocketConnection
 from redis.exceptions import ResponseError
 from redis.retry import Retry
 from redis.sentinel import Sentinel, SentinelConnectionPool
+
+try:
+    # redis-py 7.2+ identifies connections through DriverInfo, which 8.1
+    # prefers to the lib_name keyword it deprecates.
+    from redis.driver_info import DriverInfo
+except ImportError:  # pragma: no cover - older redis-py
+    DriverInfo = None  # type: ignore[assignment,misc]
 
 from redisvl import __version__
 from redisvl.redis.constants import (
@@ -260,6 +268,45 @@ def make_lib_name(*args) -> str:
         if arg:
             custom_libs += f";{arg}"
     return f"redis-py({custom_libs})"
+
+
+@functools.lru_cache(maxsize=None)
+def _accepts_driver_info(cls: type) -> bool:
+    """Whether ``cls`` takes redis-py's ``driver_info`` keyword.
+
+    redis-py 7.2 added it to ``Redis`` and the connection classes, but its
+    async ``RedisCluster`` only accepts it from 8.0, so each client class is
+    asked separately.
+    """
+    if DriverInfo is None:
+        return False
+    return "driver_info" in inspect.signature(cls).parameters
+
+
+def _set_handshake_identity(kwargs: dict[str, Any], target: type) -> None:
+    """Make every connection a client opens report RedisVL and its wrapper.
+
+    redis-py sends ``CLIENT SETINFO LIB-NAME`` each time it opens a
+    connection, so the name given here reaches every pooled connection,
+    including those opened later by pool growth or a reconnect. A
+    ``CLIENT SETINFO`` issued afterwards reaches only the one connection it
+    runs on.
+
+    Consumes ``lib_name`` (the wrapper's name) from ``kwargs`` and replaces it
+    with the composed ``redis-py(redisvl_v...;<wrapper>)`` name. It goes as a
+    ``DriverInfo`` when ``target``, the class that receives ``kwargs``,
+    accepts one, so that redis-py 8.1 does not warn that ``lib_name`` is
+    deprecated, and as ``lib_name`` otherwise. A ``driver_info`` the caller
+    passed is left as it is.
+    """
+    lib_name = kwargs.pop("lib_name", None)
+    if "driver_info" in kwargs:
+        return
+    composed = make_lib_name(lib_name)
+    if _accepts_driver_info(target):
+        kwargs["driver_info"] = DriverInfo(name=composed)
+    else:
+        kwargs["lib_name"] = composed
 
 
 def _identify_client(client: SyncRedisClient, lib_name: str | None = None) -> None:
@@ -889,31 +936,73 @@ class RedisConnectionFactory:
             TypeError: If a keyword that no longer exists is passed. ``url``
                 is now ``redis_url``.
         """
+        client = RedisConnectionFactory.build_async_redis_client(redis_url, **kwargs)
+        await _aidentify_client(client, kwargs.get("lib_name"))
+        return client
+
+    @staticmethod
+    def build_async_redis_client(
+        redis_url: str | None = None,
+        **kwargs,
+    ) -> AsyncRedisClient:
+        """Build an asynchronous Redis client from a URL, without connecting.
+
+        This is a plain function and stays one: unlike
+        :meth:`get_async_redis_connection`, it will not become a coroutine,
+        and it does not warn. Call it where there is no event loop to await
+        on, such as a synchronous constructor.
+
+        It reads the URL the same way as the other factory methods: a
+        ``redis+sentinel://`` URL gives a client for the master that Sentinel
+        reports; a cluster URL (``cluster=true``, several hosts, or a truthy
+        ``cluster`` keyword) gives an ``AsyncRedisCluster``; anything else
+        gives an ``AsyncRedis``. A ``cluster`` keyword is removed before the
+        client is built, and so is a ``cluster`` URL parameter outside
+        Sentinel URLs, because none of the async clients accepts it.
+        ``protocol`` defaults to 2 (RESP2).
+
+        The client makes no connection until its first command, so an
+        unreachable server is reported then, not here. Every connection it
+        opens reports itself to the server as
+        ``redis-py(redisvl_v<version>;<lib_name>)``, where ``lib_name`` is the
+        optional keyword naming a library that wraps RedisVL. A
+        ``driver_info`` keyword, if given, takes precedence.
+
+        Args:
+            redis_url (Optional[str]): The URL of the Redis server. If not
+                provided, the environment variable REDIS_URL is used.
+            **kwargs: Additional keyword arguments to be passed to the async
+                Redis client constructor.
+
+        Returns:
+            AsyncRedisClient: An AsyncRedis or AsyncRedisCluster client,
+                depending on the URL.
+
+        Raises:
+            ValueError: If ``redis_url`` is not provided and the REDIS_URL
+                environment variable is not set.
+            TypeError: If a keyword that no longer exists is passed. ``url``
+                is now ``redis_url``.
+        """
         _reject_removed_kwargs(kwargs, _REMOVED_FACTORY_KWARGS)
         url = redis_url or get_address_from_env()
         # Keep sync and async clients on the same backward-compatible default.
         kwargs.setdefault("protocol", 2)
-
-        client: AsyncRedisClient
         if url.startswith("redis+sentinel"):
-            client = RedisConnectionFactory._redis_sentinel_client(
+            # The Sentinel pool hands its kwargs to every connection, and an
+            # async connection rejects 'cluster' at the first command.
+            kwargs.pop("cluster", None)
+            _set_handshake_identity(kwargs, AsyncAbstractConnection)
+            return RedisConnectionFactory._redis_sentinel_client(
                 url, AsyncRedis, **kwargs
             )
-        elif is_cluster_url(url, **kwargs):
-            # Strip 'cluster' parameter as AsyncRedisCluster doesn't accept it
-            cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(
-                url, **kwargs
-            )
-            client = AsyncRedisCluster.from_url(cleaned_url, **cleaned_kwargs)
-        else:
-            # Also strip cluster parameter for AsyncRedis to avoid connection issues
-            cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(
-                url, **kwargs
-            )
-            client = AsyncRedis.from_url(cleaned_url, **cleaned_kwargs)
-
-        await _aidentify_client(client, kwargs.get("lib_name"))
-        return client
+        # Neither async client accepts 'cluster', so strip it on both paths.
+        cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(url, **kwargs)
+        if is_cluster_url(url, **kwargs):
+            _set_handshake_identity(cleaned_kwargs, AsyncRedisCluster)
+            return AsyncRedisCluster.from_url(cleaned_url, **cleaned_kwargs)
+        _set_handshake_identity(cleaned_kwargs, AsyncRedis)
+        return AsyncRedis.from_url(cleaned_url, **cleaned_kwargs)
 
     @staticmethod
     def get_async_redis_connection(
@@ -924,14 +1013,15 @@ class RedisConnectionFactory:
 
         Synchronous today; it will become a coroutine in a future major
         release, at which point callers will have to await it. It warns on
-        every call as notice of that change. It is not being removed, and
-        there is no replacement to migrate to.
+        every call as notice of that change. It is not being removed. A
+        caller that needs to stay synchronous, such as a constructor, can
+        call :meth:`build_async_redis_client` instead, which returns the same
+        client, does not warn, and will not change.
 
-        Unlike the client the index builds for itself, the client returned
-        here has not been identified to the server with CLIENT SETINFO, so
-        it reports no library name and defers its first connection to the
-        first command. To avoid managing a client at all, pass ``redis_url``
-        to :class:`~redisvl.index.AsyncSearchIndex` and let it build one.
+        The client defers its first connection to the first command, and
+        each connection reports RedisVL (and ``lib_name``, if given) to the
+        server. To avoid managing a client at all, pass ``redis_url`` to
+        :class:`~redisvl.index.AsyncSearchIndex` and let it build one.
 
         Args:
             redis_url (Optional[str]): The URL of the Redis server. If not
@@ -953,32 +1043,17 @@ class RedisConnectionFactory:
             DeprecationWarning: Always, as notice of the coming signature
                 change. This function is not being removed.
         """
+        # Reject first, so a stale keyword raises without also warning.
         _reject_removed_kwargs(kwargs, _REMOVED_FACTORY_KWARGS)
         warn(
             "get_async_redis_connection will become a coroutine in a future "
-            "major release and will then need to be awaited.",
+            "major release and will then need to be awaited. To keep a "
+            "synchronous call, use "
+            "RedisConnectionFactory.build_async_redis_client instead.",
             DeprecationWarning,
             stacklevel=2,
         )
-        url = redis_url or get_address_from_env()
-        kwargs.setdefault("protocol", 2)
-
-        if url.startswith("redis+sentinel"):
-            return RedisConnectionFactory._redis_sentinel_client(
-                url, AsyncRedis, **kwargs
-            )
-        elif is_cluster_url(url, **kwargs):
-            # Strip 'cluster' parameter as AsyncRedisCluster doesn't accept it
-            cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(
-                url, **kwargs
-            )
-            return AsyncRedisCluster.from_url(cleaned_url, **cleaned_kwargs)
-        else:
-            # Also strip cluster parameter for AsyncRedis to avoid connection issues
-            cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(
-                url, **kwargs
-            )
-            return AsyncRedis.from_url(cleaned_url, **cleaned_kwargs)
+        return RedisConnectionFactory.build_async_redis_client(redis_url, **kwargs)
 
     @staticmethod
     def get_redis_cluster_connection(
