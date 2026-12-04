@@ -329,36 +329,38 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
         ("__mod__", "tex*", "@text_field:(tex*)"),
         ("__mod__", "%text%", "@text_field:(%text%)"),
         ("__mod__", None, "*"),
-        # The quote is the only character that can terminate a quoted value, so
-        # it goes and everything it carried stays inside the phrase.
+        # The quote and every other separator become spaces, so nothing the
+        # value carried can act as query syntax.
         (
             "__eq__",
             'hello") | (@secret:{leaked} @v:"nothing',
-            '@text_field:("hello ) | (@secret:{leaked} @v: nothing")',
+            '@text_field:("hello       secret  leaked   v  nothing")',
         ),
         (
             "__ne__",
             'hello") | (@secret:{leaked} @v:"nothing',
-            '(-@text_field:"hello ) | (@secret:{leaked} @v: nothing")',
+            '(-@text_field:"hello       secret  leaked   v  nothing")',
         ),
-        # A value that neutralizes down to whitespace still renders as a phrase
-        # rather than collapsing to `*`. An empty phrase matches no document, so
-        # `==` fails closed; collapsing would invert that to matching every one,
-        # and `format_expression` drops a `*` operand, so it would also delete
-        # this clause from a surrounding AND.
-        ("__eq__", '"', '@text_field:(" ")'),
-        ("__ne__", '""', '(-@text_field:"  ")'),
-        ("__eq__", "   ", '@text_field:("   ")'),
-        # Everything else survives untouched, the backslash included: escaping is
-        # symmetric, so a document written with one indexes the joined term and
-        # only an equally escaped query finds it. Replacing any of these would ask
-        # for a term no document stored -- a silent zero-hit failure. These rows
-        # fail if a single extra character joins the pattern.
-        ("__eq__", "trailing\\", '@text_field:("trailing\\")'),
+        # Each character goes the way the indexer took it. A backslash is
+        # dropped before a letter or the end and kept before an escapable
+        # separator or another backslash; it never escapes a quote, and never
+        # sits right before the closing one.
+        ("__eq__", "trailing\\", '@text_field:("trailing")'),
+        ("__ne__", "C:\\Users\\bob", '(-@text_field:"C Usersbob")'),
+        ("__eq__", "foo\\-bar", '@text_field:("foo\\-bar")'),
+        ("__eq__", "\\-", '@text_field:("\\-")'),
+        ("__eq__", 'say \\"hi', '@text_field:("say  hi")'),
+        ("__eq__", "back\\\\", '@text_field:("back\\\\ ")'),
+        # Control characters go, escaped or not, and so does an escaped tab.
+        ("__eq__", "a\nb\\\x01c\\\td\x7f", '@text_field:("abcd")'),
+        # A bare separator, the tab included, becomes a space: the indexer split
+        # terms there, and DIALECT 1 reads many of them as query syntax. A bare
+        # `_` is escaped, as DIALECT 1 would drop it. Letters, digits and escape
+        # pairs survive, so this asks for the stored terms.
         (
             "__eq__",
-            "e-mail, 50% off (C++) @ user@x.com O'Brien 3.5",
-            '@text_field:("e-mail, 50% off (C++) @ user@x.com O\'Brien 3.5")',
+            "e-mail, 50% off (C++) @ user@x.com O'Brien 3.5\t$1 \\$2 a_b",
+            '@text_field:("e mail  50  off  C      user x com O Brien 3 5  1 \\$2 a\\_b")',
         ),
         # `%` is the raw pattern operator by design, so its value is untouched.
         (
@@ -376,19 +378,43 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
         "like_wildcard",
         "like_full",
         "like_none",
-        "eq_quote_neutralized",
-        "ne_quote_neutralized",
-        "eq_quotes_only",
-        "ne_quotes_only",
-        "eq_whitespace_only",
-        "eq_backslash_untouched",
-        "eq_punctuation_preserved",
+        "eq_separators_spaced",
+        "ne_separators_spaced",
+        "eq_backslash_dropped_at_end",
+        "ne_backslash_dropped_before_letter",
+        "eq_backslash_kept_before_separator",
+        "eq_kept_pair_alone_is_a_term",
+        "eq_escaped_quote_split",
+        "eq_trailing_backslash_padded",
+        "eq_control_characters_dropped",
+        "eq_punctuation_spaced",
         "like_raw_by_design",
     ],
 )
 def test_text_filter(operation, value, expected):
     txt_f = getattr(Text("text_field"), operation)(value)
     assert str(txt_f) == expected
+
+
+@pytest.mark.parametrize("value", ['""', "   ", "\\", "$ -", "\t\x01"])
+def test_text_phrase_value_without_a_term_is_refused(value):
+    # Rendered, each would ask for no term, so `!=` would match every document.
+    field = Text("text_field")
+    with pytest.raises(ValueError, match="no searchable term"):
+        field != value
+
+    # Refused before it is stored, so the field still renders.
+    assert str(field) == "*"
+
+
+@pytest.mark.parametrize("operation", ["__eq__", "__ne__"])
+@pytest.mark.parametrize("value", ["hello\x00world", "hello\\\x00world"])
+def test_text_phrase_value_with_a_nul_is_refused(operation, value):
+    # The indexer stops reading a document's text at a NUL, so dropping it
+    # would match an unrelated `helloworld` with `==`, and keep the document
+    # holding this value with `!=`.
+    with pytest.raises(ValueError, match="NUL"):
+        getattr(Text("text_field"), operation)(value)
 
 
 def test_text_subclass_inherits_containment_for_a_new_quoted_operator():
@@ -411,7 +437,7 @@ def test_text_subclass_inherits_containment_for_a_new_quoted_operator():
 
     rendered = str(Phrase("t").within('a") | (@secret:{leaked}'))
 
-    assert rendered == '@t:("a ) | (@secret:{leaked}")=>{$slop: 2}'
+    assert rendered == '@t:("a       secret  leaked ")=>{$slop: 2}'
 
 
 @pytest.mark.parametrize(
