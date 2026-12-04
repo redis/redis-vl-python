@@ -24,7 +24,7 @@ RedisVL MCP assumes all of the following are already true:
 Install the MCP extra:
 
 ```bash
-pip install redisvl[mcp]
+pip install 'redisvl[mcp]'
 ```
 
 The extra installs FastMCP 2.13.0 or later, below 4. If you pin FastMCP yourself, stay within that range, because the server does not work with older releases.
@@ -32,7 +32,7 @@ The extra installs FastMCP 2.13.0 or later, below 4. If you pin FastMCP yourself
 If your vectorizer needs a provider extra, install that too:
 
 ```bash
-pip install redisvl[mcp,openai]
+pip install 'redisvl[mcp,openai]'
 ```
 
 ## Start the Server
@@ -40,19 +40,19 @@ pip install redisvl[mcp,openai]
 Run the server over stdio (default):
 
 ```bash
-uvx --from redisvl[mcp] rvl mcp --config /path/to/mcp.yaml
+uvx --from 'redisvl[mcp]' rvl mcp --config /path/to/mcp.yaml
 ```
 
 Run it over Streamable HTTP for remote MCP clients. Binding to a non-loopback host (`--host 0.0.0.0`) requires either JWT authentication (see {doc}`mcp_authentication`) or the explicit `--allow-unauthenticated` flag; otherwise the server refuses to start:
 
 ```bash
-uvx --from redisvl[mcp] rvl mcp --config /path/to/mcp.yaml --transport streamable-http --host 0.0.0.0 --port 8000 --allow-unauthenticated
+uvx --from 'redisvl[mcp]' rvl mcp --config /path/to/mcp.yaml --transport streamable-http --host 0.0.0.0 --port 8000 --allow-unauthenticated
 ```
 
 Run it over SSE:
 
 ```bash
-uvx --from redisvl[mcp] rvl mcp --config /path/to/mcp.yaml --transport sse --host 0.0.0.0 --port 9000 --allow-unauthenticated
+uvx --from 'redisvl[mcp]' rvl mcp --config /path/to/mcp.yaml --transport sse --host 0.0.0.0 --port 9000 --allow-unauthenticated
 ```
 
 ```{warning}
@@ -85,19 +85,12 @@ Behind a reverse proxy or gateway that already validates `Host`/`Origin`, set `s
 Run it in read-only mode to expose search without upsert:
 
 ```bash
-uvx --from redisvl[mcp] rvl mcp --config /path/to/mcp.yaml --read-only
+uvx --from 'redisvl[mcp]' rvl mcp --config /path/to/mcp.yaml --read-only
 ```
 
 ### CLI Flags
 
-| Flag | Default | Purpose |
-|------|---------|---------|
-| `--config` | — | Path to the MCP YAML config (required) |
-| `--transport` | `stdio` | Transport protocol: `stdio`, `sse`, or `streamable-http` |
-| `--host` | `127.0.0.1` | Bind address (only used with `sse` and `streamable-http`) |
-| `--port` | `8000` | Bind port (only used with `sse` and `streamable-http`) |
-| `--read-only` | off | Disable writes across every index (global read-only) |
-| `--allow-unauthenticated` | off | Allow an HTTP transport to bind a non-loopback host without JWT authentication |
+For every `rvl mcp` flag and its default, see the {doc}`CLI reference </api/cli>`.
 
 ### Environment Variables
 
@@ -731,7 +724,7 @@ On a single-index server you can omit `index` entirely; the examples below show 
 Use read-only mode when assistants should only retrieve data:
 
 ```bash
-uvx --from redisvl[mcp] rvl mcp --config /path/to/mcp.yaml --read-only
+uvx --from 'redisvl[mcp]' rvl mcp --config /path/to/mcp.yaml --read-only
 ```
 
 With a `search.type` of `vector`, callers send only the query, filters, pagination, and field projection:
@@ -902,7 +895,7 @@ If you configure a vector field but omit server-side embedding support, the call
 If `rvl mcp` reports missing optional dependencies, install the MCP extra:
 
 ```bash
-pip install redisvl[mcp]
+pip install 'redisvl[mcp]'
 ```
 
 If the configured vectorizer needs a provider SDK, install that provider extra too. Fulltext-only configs can omit the vectorizer entirely.

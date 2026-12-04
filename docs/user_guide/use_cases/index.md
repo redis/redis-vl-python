@@ -1,3 +1,10 @@
+---
+myst:
+  html_meta:
+    "description lang=en": |
+      How to apply RedisVL to common AI use cases: agent context, agent optimization, general search and RAG, and personalization and recommendations.
+---
+
 # Use Cases
 
 RedisVL powers a wide range of AI applications. Here's how to apply its features to common use cases.

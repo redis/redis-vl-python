@@ -197,6 +197,8 @@ worked example.
 
 Documentation is served from the `docs/` directory and built using Sphinx.
 
+Each build also writes `llms.txt`, `llms-full.txt` and a Markdown copy of every page for coding agents. A page's `llms.txt` entry uses its description: front matter `myst: html_meta: "description lang=en"` in a Markdown page, `metadata.myst.html_meta` in a notebook, or `.. meta:: :description:` in an `.rst` page. Give each new page a one-line description, or the entry falls back to a truncated first paragraph.
+
 ### Building and Serving Docs
 
 ```bash

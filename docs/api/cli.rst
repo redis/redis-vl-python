@@ -715,7 +715,7 @@ Show status for an in-progress or completed batch migration.
 rvl mcp
 -------
 
-Run the RedisVL MCP server, which exposes one or more existing Redis indexes to MCP clients through the ``list-indexes``, ``search-records`` and optional ``upsert-records`` tools. The command needs the ``mcp`` extra (``pip install redisvl[mcp]``); without it, ``rvl mcp`` exits with an error naming the missing dependencies.
+Run the RedisVL MCP server, which exposes one or more existing Redis indexes to MCP clients through the ``list-indexes``, ``search-records`` and optional ``upsert-records`` tools. The command needs the ``mcp`` extra (``pip install 'redisvl[mcp]'``); without it, ``rvl mcp`` exits with an error telling you to install it.
 
 **Syntax**
 

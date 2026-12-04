@@ -336,7 +336,7 @@ A module listed in `code_tool_modules` that cannot be imported, or that defines 
 
 Redis also publishes a general-purpose MCP server, [`redis-mcp-server`](https://github.com/redis/mcp-redis). The two servers answer different questions, and they can run side by side.
 
-The Redis MCP server gives an assistant broad access to a Redis database. Its tools cover the core data structures, such as strings, hashes, lists, sets, sorted sets, streams and JSON, along with tools to manage indexes and run vector search. Its scope is whatever the connection's Redis user can reach.
+The Redis MCP server gives an assistant general-purpose access to Redis data structures and commands, scoped by whatever the connection's Redis user can reach. Its README lists the current tools.
 
 RedisVL MCP exposes only the indexes named in its config, through a fixed tool contract:
 

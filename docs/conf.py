@@ -151,7 +151,6 @@ favicons = [
 ]
 
 
-
 # -- llms.txt options ---------------------------------------------------------
 
 # sphinx-llm (https://github.com/NVIDIA/sphinx-llm) writes /llms.txt (an index of
@@ -178,4 +177,7 @@ markdown_http_base = os.environ.get("READTHEDOCS_CANONICAL_URL", "").rstrip("/")
 # titles or Mermaid diagrams, so it drops them from the Markdown copy. The HTML
 # page keeps them, and the warnings would repeat on every build, so silence them.
 # Diagrams added later appear only in HTML unless their prose describes them.
+# Separately, sphinx-llm 1.1.0 writes same-page anchor links such as
+# [text](#heading) as empty links in the Markdown copy; links to another page,
+# with or without an anchor, are kept.
 llms_txt_suppress_unknown_node_warnings = ["meta", "PassthroughTextElement", "mermaid"]
