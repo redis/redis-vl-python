@@ -115,7 +115,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        redis-py-version: ["6.x", "7.x", "8.x"]
+        redis-py-version: ["7.x", "8.x"]
         # `redis:latest` floats, so a failure on it is not reproducible from a
         # SHA; it is advisory below. Pinned tags carry the blocking coverage.
         # The uv cache saver below matches redis-py-version 8.x and
@@ -172,8 +172,7 @@ jobs:
 
           # Must cover every redis-py-version matrix value; unhandled values fail.
           case "$REDIS_PY_VERSION" in
-            "6.x") spec="redis>=6,<7" ;;
-            "7.x") spec="redis>=7,<8" ;;
+            "7.x") spec="redis>=7.1,<8" ;;
             "8.x") spec="redis>=8.1,<9" ;;
             *)
               echo "::error title=Unhandled redis-py-version::Matrix value '${REDIS_PY_VERSION}' has no install rule -- add a case branch in .github/workflows/test.yml."
@@ -374,7 +373,7 @@ jobs:
         # Cluster replies differ by redis-py version (8.x defaults to RESP3),
         # so cover each major the `test` job does. The Redis image is pinned
         # in tests/cluster-compose.yml.
-        redis-py-version: ["6.x", "7.x", "8.x"]
+        redis-py-version: ["7.x", "8.x"]
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -415,8 +414,7 @@ jobs:
 
           # Keep in sync with the `test` job's install rules.
           case "$REDIS_PY_VERSION" in
-            "6.x") spec="redis>=6,<7" ;;
-            "7.x") spec="redis>=7,<8" ;;
+            "7.x") spec="redis>=7.1,<8" ;;
             "8.x") spec="redis>=8.1,<9" ;;
             *)
               echo "::error title=Unhandled redis-py-version::Matrix value '${REDIS_PY_VERSION}' has no install rule -- add a case branch in .github/workflows/test.yml."

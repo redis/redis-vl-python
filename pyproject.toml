@@ -25,9 +25,10 @@ classifiers = [
 dependencies = [
     "numpy>=1.26.0,<3",
     "pyyaml>=5.4,<7.0",
-    # 6.3.0 first accepts SVS-VAMANA. redis-py 8.0.0 returns empty RESP3
-    # search results (redis-py #4107), so 8.1.0 is the supported 8.x floor.
-    "redis>=6.3.0,!=8.0.0,<9.0",
+    # 7.1.0 is the first release with FT.HYBRID support (hybrid_search), so
+    # it is the floor. redis-py 8.0.0 returns empty RESP3 search results
+    # (redis-py #4107), so 8.1.0 is the supported 8.x floor.
+    "redis>=7.1,!=8.0.0,<9.0",
     "pydantic>=2,<3",
     "tenacity>=8.2.2",
     "ml-dtypes>=0.4.0,<1.0.0",
@@ -163,6 +164,12 @@ docs = [
 ]
 
 [tool.uv]
+# Supply-chain safeguard: uv ignores any release uploaded in the last 7 days,
+# so a compromised release is usually caught and yanked before it can reach
+# uv.lock or CI's `uv pip install` steps. To take a newer release on purpose
+# (say, an urgent security fix), override it for that one package with
+# `exclude-newer-package`.
+exclude-newer = "7 days"
 default-groups = [
     "dev",
     "docs",
