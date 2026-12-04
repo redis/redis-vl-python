@@ -15,11 +15,19 @@ from redisvl.utils.log import get_logger
 from redisvl.utils.utils import (
     MAX_COSINE_DISTANCE,
     denorm_cosine_distance,
+    deprecated_class,
     norm_cosine_distance,
     validate_distance_threshold,
 )
 
 logger = get_logger(__name__)
+
+_LANGCACHE_DEPRECATION = (
+    "The Redis LangCache service is approaching end of life. For a managed "
+    "replacement, use Redis Iris Playbooks (https://redis.io/agent-playbooks/) "
+    "through the redis-iris SDK. To run the cache yourself, use SemanticCache "
+    "with a Redis 8 database."
+)
 
 
 def _encode_attributes_for_langcache(attributes: dict[str, Any]) -> dict[str, Any]:
@@ -71,8 +79,17 @@ def _decode_attributes_from_langcache(attributes: dict[str, Any]) -> dict[str, A
     return decoded_attributes if changed else attributes
 
 
+@deprecated_class(name="LangCacheSemanticCache", replacement=_LANGCACHE_DEPRECATION)
 class LangCacheSemanticCache(BaseLLMCache):
     """LLM Cache implementation using the LangCache managed service.
+
+    .. warning::
+        ``LangCacheSemanticCache`` is deprecated. The Redis LangCache service
+        is approaching end of life, and this class will be removed in a future
+        release. For a managed replacement, use `Redis Iris Playbooks
+        <https://redis.io/agent-playbooks/>`_ through the `redis-iris
+        <https://pypi.org/project/redis-iris/>`_ SDK. To run the cache
+        yourself, use :class:`SemanticCache` with a Redis 8 database.
 
     This cache uses the LangCache API service for semantic caching of LLM
     responses. It requires a LangCache account and API key.
