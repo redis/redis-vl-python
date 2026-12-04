@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from redisvl.redis.connection import RedisConnectionFactory
+from redisvl.redis.connection import RedisConnectionFactory, is_version_gte
 from redisvl.utils.utils import assert_no_warnings
 
 
@@ -183,3 +183,21 @@ def test_get_async_redis_connection_still_warns_about_becoming_async():
             RedisConnectionFactory.get_async_redis_connection(
                 redis_url="redis://localhost:6379"
             )
+
+
+@pytest.mark.parametrize(
+    "version1, version2, expected",
+    [
+        ("8.2.0", "8.2.0", True),
+        ("8.2.1", "8.2.0", True),
+        ("8.2.0", "8.2.1", False),
+        ("8.10.0", "8.2.0", True),
+        ("7.4.0", "8.2.0", False),
+        ("8.2", "8.2.0", True),
+        ("8.2.0", "8.2", True),
+        ("8.2", "8.2.1", False),
+        ("8.2.0.1", "8.2.0", True),
+    ],
+)
+def test_is_version_gte(version1, version2, expected):
+    assert is_version_gte(version1, version2) is expected
