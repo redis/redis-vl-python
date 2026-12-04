@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -275,3 +276,62 @@ async def test_write_rejects_mismatched_keys_before_writing(keys):
     with pytest.raises(ValueError, match="Length of keys"):
         await storage.awrite(client, iter(ITERABLE_OBJS), keys=iter(keys))
     client.pipeline.assert_not_called()
+
+
+async def _resolved():
+    return None
+
+
+class _WriteRecorder:
+    """A pipeline that records each queued write and each execute, in order."""
+
+    def __init__(self, is_async):
+        self.is_async = is_async
+        self.events = []
+
+    def _record(self, event):
+        self.events.append(event)
+        return _resolved() if self.is_async else None
+
+    def hset(self, *args, **kwargs):
+        return self._record("set")
+
+    def json(self):
+        return SimpleNamespace(set=lambda *args, **kwargs: self._record("set"))
+
+    def execute(self):
+        return self._record("execute")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+@pytest.mark.parametrize("storage_cls", [HashStorage, JsonStorage])
+@pytest.mark.parametrize("is_async", [False, True], ids=["write", "awrite"])
+async def test_write_executes_every_batch_when_count_is_a_multiple(
+    storage_cls, is_async
+):
+    pipe = _WriteRecorder(is_async)
+    client = MagicMock()
+    client.pipeline.return_value = pipe
+    storage = storage_cls(index_schema=ITERABLE_SCHEMA)
+    objects = [{"title": t} for t in "abcd"]
+    keys = [f"t:{i}" for i in range(4)]
+
+    if is_async:
+        written = await storage.awrite(client, objects, keys=keys, batch_size=2)
+    else:
+        written = storage.write(client, objects, keys=keys, batch_size=2)
+
+    assert written == keys
+    # Each batch of two is executed once, with no trailing empty execute.
+    assert pipe.events == ["set", "set", "execute"] * 2
