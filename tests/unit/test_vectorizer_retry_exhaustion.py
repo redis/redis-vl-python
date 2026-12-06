@@ -42,6 +42,15 @@ def fake_provider_error_modules(monkeypatch):
     botocore = types.ModuleType("botocore")
     botocore_exceptions = types.ModuleType("botocore.exceptions")
     botocore_exceptions.ValidationError = type("ValidationError", (Exception,), {})
+    for _name in (
+        "CredentialRetrievalError",
+        "NoCredentialsError",
+        "PartialCredentialsError",
+        "SSOTokenLoadError",
+        "TokenRetrievalError",
+        "UnauthorizedSSOTokenError",
+    ):
+        setattr(botocore_exceptions, _name, type(_name, (Exception,), {}))
     botocore.exceptions = botocore_exceptions
     voyageai = types.ModuleType("voyageai")
     voyageai_error = types.ModuleType("voyageai.error")
