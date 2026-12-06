@@ -2,6 +2,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import numbers
 import sys
 import warnings
 from contextlib import contextmanager
@@ -324,6 +325,45 @@ def denorm_cosine_distance(value: float) -> float:
     0 and 2.
     """
     return max(2 - 2 * value, 0)
+
+
+MAX_COSINE_DISTANCE = 2.0
+"""The largest COSINE distance, between two exactly opposite vectors."""
+
+
+def validate_distance_threshold(
+    distance_threshold: float, *, max_distance: float | None
+) -> float:
+    """Validate a vector distance threshold and return it as a float.
+
+    A real number from 0 to ``max_distance`` inclusive, or with no upper bound
+    when ``max_distance`` is None, for a metric such as L2 whose distances are
+    unbounded. A bool is refused even though it is an ``int``. NaN fails the
+    range check; accepted, it would make every lookup miss without an error,
+    because every comparison with NaN is false.
+
+    Raises:
+        TypeError: If the threshold is not a real number, or is a bool.
+        ValueError: If the threshold is negative, above ``max_distance``, or
+            NaN.
+    """
+    if isinstance(distance_threshold, bool) or not isinstance(
+        distance_threshold, numbers.Real
+    ):
+        raise TypeError(
+            "distance_threshold must be a real number, got "
+            f"{type(distance_threshold).__name__}"
+        )
+    if max_distance is None:
+        if not distance_threshold >= 0:
+            raise ValueError(
+                f"distance_threshold must be non-negative, got {distance_threshold}"
+            )
+    elif not 0 <= distance_threshold <= max_distance:
+        raise ValueError(
+            f"Distance must be between 0 and {max_distance:g}, got {distance_threshold}"
+        )
+    return float(distance_threshold)
 
 
 def norm_l2_distance(value: float) -> float:
