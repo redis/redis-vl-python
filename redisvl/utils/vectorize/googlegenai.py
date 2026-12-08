@@ -1,8 +1,7 @@
-import functools
 import os
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, ValidationError
 from tenacity import (
     retry,
     retry_if_exception,
@@ -21,44 +20,38 @@ if TYPE_CHECKING:
 _TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 
-@functools.cache
-def _transient_transport_errors() -> tuple[type[BaseException], ...]:
-    """Timeouts and dropped connections from each transport google-genai uses."""
-    # httpx and google-auth are dependencies of google-genai, which the
-    # constructor has already imported; aiohttp is an optional extra.
-    import httpx
-    from google.auth.exceptions import TransportError
+def _is_retryable(error: BaseException) -> bool:
+    """Return whether a failed embed call is worth retrying.
 
-    errors: list[type[BaseException]] = [
-        httpx.TimeoutException,
-        httpx.NetworkError,
-        httpx.RemoteProtocolError,  # server closed the connection mid-request
-        TransportError,  # network failure while refreshing Vertex credentials
-        TimeoutError,
-        ConnectionError,
-    ]
-    try:
-        import aiohttp
-
-        errors.append(aiohttp.ClientConnectionError)
-    except ImportError:
-        pass
-    return tuple(errors)
-
-
-def _is_transient(error: BaseException) -> bool:
-    """Return whether a failed embed call is worth retrying."""
+    Only errors known to fail the same way every time are refused. Timeouts,
+    dropped connections and anything else the SDK raises are retried, because
+    the transports beneath it (requests, httpx, aiohttp and google-auth's
+    token refresh) vary between SDK versions and raise different exception
+    types for the same transient failure.
+    """
+    # Every google-genai release depends on google-auth, and the constructor
+    # has already imported both.
+    from google.auth.exceptions import DefaultCredentialsError, RefreshError
     from google.genai.errors import APIError
 
+    # Invalid input to embed, or an invalid per-call config option.
+    if isinstance(error, (TypeError, ValidationError)):
+        return False
     if isinstance(error, APIError):
         return error.code in _TRANSIENT_STATUS_CODES
-    return isinstance(error, _transient_transport_errors())
+    if isinstance(error, DefaultCredentialsError):  # no credentials found
+        return False
+    if isinstance(error, RefreshError):
+        # Rejected credentials, unless google-auth marks the failure (say, a
+        # token endpoint returning 503) as temporary.
+        return getattr(error, "retryable", False)
+    return True
 
 
-_retry_transient = retry(
+_retry_unless_permanent = retry(
     wait=wait_random_exponential(min=1, max=60),
     stop=stop_after_attempt(6),
-    retry=retry_if_exception(_is_transient),
+    retry=retry_if_exception(_is_retryable),
     reraise=True,
 )
 
@@ -347,7 +340,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         if not all(isinstance(c, str) for c in contents):
             raise TypeError("Input contents must be a list of strings to embed.")
 
-    @_retry_transient
+    @_retry_unless_permanent
     def _embed(self, content: str, **kwargs) -> list[float]:
         """Generate a vector embedding for a single string."""
         if not isinstance(content, str):
@@ -361,7 +354,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @_retry_transient
+    @_retry_unless_permanent
     def _embed_many(
         self, contents: list[str], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
@@ -377,7 +370,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             embeddings.extend(self._values(e) for e in batch_embeddings)
         return embeddings
 
-    @_retry_transient
+    @_retry_unless_permanent
     async def _aembed(self, content: str, **kwargs) -> list[float]:
         """Asynchronously generate a vector embedding for a single string."""
         if not isinstance(content, str):
@@ -391,7 +384,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @_retry_transient
+    @_retry_unless_permanent
     async def _aembed_many(
         self, contents: list[str], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:

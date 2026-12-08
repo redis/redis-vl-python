@@ -2,8 +2,11 @@ import builtins
 import sys
 import types
 
-import httpx
+import aiohttp
 import pytest
+import requests
+from google.auth.exceptions import RefreshError, TransportError
+from pydantic import TypeAdapter, ValidationError
 
 from redisvl.utils.vectorize.base import BaseVectorizer
 from redisvl.utils.vectorize.googlegenai import GoogleGenAIVectorizer
@@ -380,10 +383,25 @@ def test_missing_dependency_raises_import_error(monkeypatch):
         GoogleGenAIVectorizer()
 
 
+def _validation_error() -> ValidationError:
+    """The error EmbedContentConfig raises for an invalid per-call option."""
+    try:
+        TypeAdapter(int).validate_python("not a number")
+    except ValidationError as error:
+        return error
+    raise AssertionError("expected a ValidationError")
+
+
 @pytest.mark.parametrize(
     "error",
-    [FakeAPIError(503), FakeAPIError(429)],
-    ids=["server-error", "rate-limited"],
+    [
+        FakeAPIError(429),
+        RefreshError("temporarily_unavailable", retryable=True),
+        TransportError("token endpoint unreachable"),
+        # google-genai 1.0.0 sends requests over `requests`, not httpx.
+        requests.exceptions.ReadTimeout("timed out"),
+    ],
+    ids=["rate-limited", "retryable-refresh", "auth-transport", "requests-timeout"],
 )
 def test_transient_error_is_retried(fake_genai, monkeypatch, error):
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
@@ -392,27 +410,53 @@ def test_transient_error_is_retried(fake_genai, monkeypatch, error):
     client.raise_exc = error
     calls_before = len(client.calls)
 
-    with pytest.raises(FakeAPIError):
+    with pytest.raises(type(error)):
         vectorizer.embed("hello")
 
     assert len(client.calls) - calls_before == 6
 
 
 @pytest.mark.asyncio
-async def test_async_transient_error_is_retried(fake_genai, monkeypatch):
+@pytest.mark.parametrize("method", ["aembed", "aembed_many"])
+async def test_async_truncated_response_is_retried(fake_genai, monkeypatch, method):
     async def _no_sleep(_):
         return None
 
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
-    monkeypatch.setattr(GoogleGenAIVectorizer._aembed.retry, "sleep", _no_sleep)
+    retrying = getattr(GoogleGenAIVectorizer, f"_{method}").retry
+    monkeypatch.setattr(retrying, "sleep", _no_sleep)
     client = FakeClient.instances[0]
-    client.raise_exc = httpx.ConnectTimeout("timed out")
+    client.raise_exc = aiohttp.ClientPayloadError("Response payload is not completed")
     calls_before = len(client.calls)
 
-    with pytest.raises(httpx.ConnectTimeout):
-        await vectorizer.aembed("hello")
+    content = "hello" if method == "aembed" else ["hello"]
+    with pytest.raises(aiohttp.ClientPayloadError):
+        await getattr(vectorizer, method)(content)
 
     assert len(client.calls) - calls_before == 6
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FakeAPIError(403),
+        RefreshError("invalid_grant"),
+        TypeError("bad input"),
+        _validation_error(),
+    ],
+    ids=["permission-denied", "rejected-credentials", "bad-input", "bad-config"],
+)
+def test_permanent_error_is_not_retried(fake_genai, monkeypatch, error):
+    vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
+    monkeypatch.setattr(GoogleGenAIVectorizer._embed.retry, "sleep", lambda _: None)
+    client = FakeClient.instances[0]
+    client.raise_exc = error
+    calls_before = len(client.calls)
+
+    with pytest.raises(type(error)):
+        vectorizer.embed("hello")
+
+    assert len(client.calls) - calls_before == 1
 
 
 def test_bad_key_fails_once_without_leaking_it(fake_genai, monkeypatch):
