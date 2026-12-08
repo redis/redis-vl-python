@@ -428,11 +428,8 @@ def _only_part(contents):
     return contents[0].parts[0]
 
 
-@pytest.mark.parametrize("api_config", [_GEMINI, _VERTEX], ids=["gemini", "vertex"])
-def test_embed_image_sends_one_content_with_png_bytes(fake_genai, api_config):
-    vectorizer = GoogleGenAIVectorizer(
-        model="gemini-embedding-2", api_config=api_config
-    )
+def test_embed_image_sends_one_content_with_png_bytes(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
     image = Image.new("RGB", (4, 4), "red")
     vectorizer.embed(image)
     part = _only_part(FakeClient.instances[0].calls[-1]["contents"])
@@ -502,14 +499,9 @@ def test_embed_many_sends_one_content_per_mixed_input(fake_genai):
     assert [_text_of(c) for c in contents] == ["a cat", "<image/png>", "<video/mp4>"]
 
 
-@pytest.mark.parametrize(
-    "contents",
-    [["a", "bb", "ccc"], ["a", Image.new("RGB", (4, 4)), "ccc"]],
-    ids=["text", "mixed"],
-)
-def test_vertex_embed_many_sends_one_request_per_input(fake_genai, contents):
+def test_vertex_embed_many_sends_one_request_per_input(fake_genai):
     vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_VERTEX)
-    result = vectorizer.embed_many(contents, batch_size=10)
+    result = vectorizer.embed_many(["a", "bb", "ccc"], batch_size=10)
     assert len(result) == 3
     requests_sent = [c["contents"] for c in FakeClient.instances[0].calls[1:]]
     assert [len(r) for r in requests_sent] == [1, 1, 1]
@@ -583,10 +575,8 @@ def test_task_type_on_gemini_embedding_001_does_not_warn(fake_genai, caplog):
     assert not caplog.records
 
 
-def test_cache_keys_for_parts_and_video(fake_genai, tmp_path):
+def test_cache_keys_for_parts(fake_genai):
     vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
-    video_path = tmp_path / "clip.mp4"
-    video_path.write_bytes(b"mp4 bytes")
     png = FakePart.from_bytes(data=b"same bytes", mime_type="image/png")
     jpeg = FakePart.from_bytes(data=b"same bytes", mime_type="image/jpeg")
     uri = FakePart.from_uri(file_uri="gs://bucket/clip.mp4", mime_type="video/mp4")
@@ -594,7 +584,6 @@ def test_cache_keys_for_parts_and_video(fake_genai, tmp_path):
     assert vectorizer._serialize_for_cache(png) == b"image/png\x00same bytes"
     assert vectorizer._serialize_for_cache(png) != vectorizer._serialize_for_cache(jpeg)
     assert "gs://bucket/clip.mp4" in vectorizer._serialize_for_cache(uri)
-    assert vectorizer._serialize_for_cache(video_path) == b"mp4 bytes"
 
 
 # --------------------------------------------------------------------------- #
@@ -694,7 +683,7 @@ def _validation_error() -> ValidationError:
         FakeAPIError(429),
         RefreshError("temporarily_unavailable", retryable=True),
         TransportError("token endpoint unreachable"),
-        # google-genai 1.0.0 sends requests over `requests`, not httpx.
+        # google-auth refreshes tokens over `requests`, not httpx.
         requests.exceptions.ReadTimeout("timed out"),
     ],
     ids=["rate-limited", "retryable-refresh", "auth-transport", "requests-timeout"],

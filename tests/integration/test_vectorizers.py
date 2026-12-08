@@ -986,14 +986,18 @@ def test_voyageai_batch_size_for_current_models(model, expected_batch_size):
     assert vectorizer._get_batch_size() == expected_batch_size
 
 
-@pytest.mark.requires_api_keys
-def test_google_genai_gemini_embedding_2_embed_many_returns_one_per_input():
-    """gemini-embedding-2 must return one embedding per input, not one per batch."""
+def _gemini_api_key():
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
         pytest.skip("GEMINI_API_KEY or GOOGLE_API_KEY is required")
+    return api_key
+
+
+@pytest.mark.requires_api_keys
+def test_google_genai_gemini_embedding_2_embed_many_returns_one_per_input():
+    """gemini-embedding-2 must return one embedding per input, not one per batch."""
     vectorizer = GoogleGenAIVectorizer(
-        model="gemini-embedding-2", api_config={"api_key": api_key}
+        model="gemini-embedding-2", api_config={"api_key": _gemini_api_key()}
     )
     embeddings = vectorizer.embed_many(TEST_TEXTS)
     assert len(embeddings) == len(TEST_TEXTS)
@@ -1003,11 +1007,8 @@ def test_google_genai_gemini_embedding_2_embed_many_returns_one_per_input():
 @pytest.mark.requires_api_keys
 async def test_google_genai_gemini_embedding_2_aembed_many_returns_one_per_input():
     """gemini-embedding-2 must return one embedding per input, not one per batch."""
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        pytest.skip("GEMINI_API_KEY or GOOGLE_API_KEY is required")
     vectorizer = GoogleGenAIVectorizer(
-        model="gemini-embedding-2", api_config={"api_key": api_key}
+        model="gemini-embedding-2", api_config={"api_key": _gemini_api_key()}
     )
     embeddings = await vectorizer.aembed_many(TEST_TEXTS)
     assert len(embeddings) == len(TEST_TEXTS)
@@ -1025,13 +1026,6 @@ def _two_small_images(tmp_path):
     image_path = tmp_path / "blue.png"
     Image.new("RGB", (32, 32), "blue").save(image_path)
     return [Image.new("RGB", (32, 32), "red"), image_path]
-
-
-def _gemini_api_key():
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        pytest.skip("GEMINI_API_KEY or GOOGLE_API_KEY is required")
-    return api_key
 
 
 def _vertex_api_config():
