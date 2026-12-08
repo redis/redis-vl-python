@@ -182,29 +182,6 @@ class BaseStorage(BaseModel):
         # Pass directly to validation function and let any errors propagate
         return validate_object(self.index_schema, obj)
 
-    def _get_keys(
-        self,
-        objects: list[Any],
-        keys: Iterable[str] | None = None,
-        id_field: str | None = None,
-    ) -> list[str]:
-        """Generate Redis keys for a list of objects."""
-        generated_keys: list[str] = []
-        keys_iterator = iter(keys) if keys else None
-
-        if keys and len(list(keys)) != len(objects):
-            raise ValueError(
-                "Length of provided keys does not match the length of objects."
-            )
-
-        for obj in objects:
-            if keys_iterator:
-                key = next(keys_iterator)
-            else:
-                key = self._create_key(obj, id_field)
-            generated_keys.append(key)
-        return generated_keys
-
     def _create_readable_validation_error_message(
         self, validation_error: ValidationError, obj_index: int, obj: dict[str, Any]
     ) -> str:

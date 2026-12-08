@@ -1546,8 +1546,9 @@ class MigrationExecutor:
                             active_manifest.mark_quantized()
                         if report.backup is not None:
                             report.backup.backup_paths = mw_result.backup_paths
-                    elif active_backup:
+                    else:
                         # Single-worker backup path
+                        assert active_backup is not None
                         _notify("quantize", "Re-encoding vectors from backup...")
                         quantize_started = time.perf_counter()
                         docs_quantized = self._quantize_from_backup(
@@ -1559,35 +1560,6 @@ class MigrationExecutor:
                                 "quantize", f"{done:,}/{total:,} docs"
                             ),
                         )
-                    else:
-                        # Fallback direct pipeline path; normal hash
-                        # quantization uses the backup path above.
-                        from redisvl.migration.quantize import (
-                            convert_vectors,
-                            pipeline_read_vectors,
-                            pipeline_write_vectors,
-                        )
-
-                        _notify("quantize", "Re-encoding vectors...")
-                        quantize_started = time.perf_counter()
-                        docs_quantized = 0
-                        total = len(keys_to_process)
-                        for batch_start in range(0, total, batch_size):
-                            batch_keys = keys_to_process[
-                                batch_start : batch_start + batch_size
-                            ]
-                            originals = pipeline_read_vectors(
-                                client, batch_keys, effective_changes
-                            )
-                            converted = convert_vectors(originals, effective_changes)
-                            if converted:
-                                pipeline_write_vectors(client, converted)
-                            docs_quantized += len(converted) if converted else 0
-                            if progress_callback:
-                                _notify(
-                                    "quantize",
-                                    f"{docs_quantized:,}/{total:,} docs",
-                                )
                     quantize_duration = round(time.perf_counter() - quantize_started, 3)
                     _notify(
                         "quantize",
@@ -1749,43 +1721,6 @@ class MigrationExecutor:
             report.finished_at = timestamp_utc()
 
         return report
-
-    def _cleanup_backup_files(self, backup_dir: str, index_name: str) -> None:
-        """Remove backup files after successful migration.
-
-        Only removes files with the exact extensions produced by VectorBackup
-        (.header and .data), avoiding accidental deletion of unrelated files
-        that happen to share the same prefix.
-        """
-        safe_name = index_name.replace("/", "_").replace("\\", "_").replace(":", "_")
-        name_hash = hashlib.sha256(index_name.encode()).hexdigest()[:8]
-        base_prefix = f"migration_backup_{safe_name}_{name_hash}"
-        # Exact suffixes written by VectorBackup
-        known_suffixes = (".header", ".data")
-        backup_dir_path = Path(backup_dir)
-
-        for entry in backup_dir_path.iterdir():
-            if not entry.is_file():
-                continue
-            name = entry.name
-            # Match: base_prefix exactly, or base_prefix + shard suffix
-            # e.g., migration_backup_myidx.header
-            #        migration_backup_myidx_shard_0.header
-            if not name.startswith(base_prefix):
-                continue
-            # Check that the file ends with a known extension
-            if not any(name.endswith(s) for s in known_suffixes):
-                continue
-            # Verify the character after the prefix is either a dot or underscore
-            # (prevents matching migration_backup_myidx2.header)
-            remainder = name[len(base_prefix) :]
-            if remainder and remainder[0] not in (".", "_"):
-                continue
-            try:
-                entry.unlink()
-                logger.debug("Removed backup file: %s", entry)
-            except OSError as e:
-                logger.warning("Failed to remove backup file %s: %s", entry, e)
 
     # ------------------------------------------------------------------
     # Two-phase quantization: dump originals → convert from backup

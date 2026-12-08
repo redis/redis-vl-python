@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -1255,7 +1253,8 @@ class AsyncMigrationExecutor:
                             active_manifest.mark_quantized()
                         if report.backup is not None:
                             report.backup.backup_paths = mw_result.backup_paths
-                    elif active_backup:
+                    else:
+                        assert active_backup is not None
                         _notify("quantize", "Re-encoding vectors from backup...")
                         quantize_started = time.perf_counter()
                         docs_quantized = await self._quantize_from_backup(
@@ -1267,45 +1266,6 @@ class AsyncMigrationExecutor:
                                 "quantize", f"{done:,}/{total:,} docs"
                             ),
                         )
-                    else:
-                        # Fallback direct pipeline path; normal hash
-                        # quantization uses the backup path above.
-                        from redisvl.migration.quantize import convert_vectors
-
-                        _notify("quantize", "Re-encoding vectors...")
-                        quantize_started = time.perf_counter()
-                        docs_quantized = 0
-                        total = len(keys_to_process)
-                        field_names = list(effective_changes.keys())
-                        for batch_start in range(0, total, batch_size):
-                            batch_keys = keys_to_process[
-                                batch_start : batch_start + batch_size
-                            ]
-                            # Async pipelined read
-                            pipe = client.pipeline(transaction=False)
-                            call_order: list[tuple] = []
-                            for key in batch_keys:
-                                for fn in field_names:
-                                    pipe.hget(key, fn)
-                                    call_order.append((key, fn))
-                            results = await pipe.execute()
-                            originals: dict[str, dict[str, bytes]] = {}
-                            for (key, fn), value in zip(call_order, results):
-                                if value is not None:
-                                    originals.setdefault(key, {})[fn] = value
-                            converted = convert_vectors(originals, effective_changes)
-                            if converted:
-                                wpipe = client.pipeline(transaction=False)
-                                for key, fields in converted.items():
-                                    for fn, data in fields.items():
-                                        wpipe.hset(key, fn, data)
-                                await wpipe.execute()
-                            docs_quantized += len(converted) if converted else 0
-                            if progress_callback:
-                                _notify(
-                                    "quantize",
-                                    f"{docs_quantized:,}/{total:,} docs",
-                                )
                     quantize_duration = round(time.perf_counter() - quantize_started, 3)
                     _notify(
                         "quantize",
@@ -1471,36 +1431,6 @@ class AsyncMigrationExecutor:
             report.finished_at = timestamp_utc()
 
         return report
-
-    def _cleanup_backup_files(self, backup_dir: str, index_name: str) -> None:
-        """Remove backup files after successful migration.
-
-        Only removes files with the exact extensions produced by VectorBackup
-        (.header and .data), avoiding accidental deletion of unrelated files
-        that happen to share the same prefix.
-        """
-        safe_name = index_name.replace("/", "_").replace("\\", "_").replace(":", "_")
-        name_hash = hashlib.sha256(index_name.encode()).hexdigest()[:8]
-        base_prefix = f"migration_backup_{safe_name}_{name_hash}"
-        known_suffixes = (".header", ".data")
-        backup_dir_path = Path(backup_dir)
-
-        for entry in backup_dir_path.iterdir():
-            if not entry.is_file():
-                continue
-            name = entry.name
-            if not name.startswith(base_prefix):
-                continue
-            if not any(name.endswith(s) for s in known_suffixes):
-                continue
-            remainder = name[len(base_prefix) :]
-            if remainder and remainder[0] not in (".", "_"):
-                continue
-            try:
-                entry.unlink()
-                logger.debug("Removed backup file: %s", entry)
-            except OSError as e:
-                logger.warning("Failed to remove backup file %s: %s", entry, e)
 
     # ------------------------------------------------------------------
     # Two-phase quantization: dump originals → convert from backup

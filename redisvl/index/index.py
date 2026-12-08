@@ -1214,13 +1214,18 @@ class SearchIndex(BaseSearchIndex):
 
         Args:
             overwrite (bool, optional): Whether to overwrite the index if it
-                already exists. Defaults to False.
+                already exists. If False and the index exists, the call logs a
+                message and returns without changing anything. Defaults to
+                False.
             drop (bool, optional): Whether to drop all keys associated with the
                 index in the case of overwriting. Defaults to False.
 
         Raises:
-            RuntimeError: If the index already exists and 'overwrite' is False.
             ValueError: If no fields are defined for the index.
+            TypeError: If 'overwrite' is not a bool.
+            RedisModuleVersionError: If the schema uses SVS-VAMANA and the
+                Redis server does not support it.
+            RedisSearchError: If Redis fails to check, drop or create the index.
 
         .. code-block:: python
 
@@ -2722,13 +2727,18 @@ class AsyncSearchIndex(BaseSearchIndex):
 
         Args:
             overwrite (bool, optional): Whether to overwrite the index if it
-                already exists. Defaults to False.
+                already exists. If False and the index exists, the call logs a
+                message and returns without changing anything. Defaults to
+                False.
             drop (bool, optional): Whether to drop all keys associated with the
                 index in the case of overwriting. Defaults to False.
 
         Raises:
-            RuntimeError: If the index already exists and 'overwrite' is False.
             ValueError: If no fields are defined for the index.
+            TypeError: If 'overwrite' is not a bool.
+            RedisModuleVersionError: If the schema uses SVS-VAMANA and the
+                Redis server does not support it.
+            RedisSearchError: If Redis fails to check, drop or create the index.
 
         .. code-block:: python
 
