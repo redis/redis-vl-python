@@ -89,8 +89,6 @@ This will create a virtual environment and install all necessary dependencies fo
 uv lock
 ```
 
-uv ignores any package release uploaded in the last 7 days (`exclude-newer` in `pyproject.toml`), as a guard against compromised releases. A release that new won't resolve until the week is up. If you need it sooner, for example for a security fix, add an `exclude-newer-package` override for that package and say why in the PR.
-
 ## Using the Makefile
 
 We provide a comprehensive Makefile to streamline common development tasks. Here are the available commands:
