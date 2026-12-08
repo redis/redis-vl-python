@@ -1254,7 +1254,11 @@ class AsyncMigrationExecutor:
                         if report.backup is not None:
                             report.backup.backup_paths = mw_result.backup_paths
                     else:
-                        assert active_backup is not None
+                        if active_backup is None:
+                            raise RuntimeError(
+                                "Internal invariant violated: single-worker quantization "
+                                "requires a vector backup, but none was created."
+                            )
                         _notify("quantize", "Re-encoding vectors from backup...")
                         quantize_started = time.perf_counter()
                         docs_quantized = await self._quantize_from_backup(

@@ -1548,7 +1548,11 @@ class MigrationExecutor:
                             report.backup.backup_paths = mw_result.backup_paths
                     else:
                         # Single-worker backup path
-                        assert active_backup is not None
+                        if active_backup is None:
+                            raise RuntimeError(
+                                "Internal invariant violated: single-worker quantization "
+                                "requires a vector backup, but none was created."
+                            )
                         _notify("quantize", "Re-encoding vectors from backup...")
                         quantize_started = time.perf_counter()
                         docs_quantized = self._quantize_from_backup(
