@@ -100,7 +100,8 @@ runs:
         credentials_json: ${{ env.GOOGLE_CREDENTIALS }}
 
     # Same as the matrix legs in test.yml: load every model online, then test
-    # offline. No API-gated test needs the Hub.
+    # offline. The warm-up also caches the tokenizer that the API-gated
+    # VoyageAI tests use for token-aware batching.
     - name: Warm HuggingFace model cache
       shell: bash
       run: |
