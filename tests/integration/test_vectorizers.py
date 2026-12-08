@@ -14,6 +14,7 @@ from redisvl.utils.vectorize import (
     GoogleGenAIVectorizer,
     HFTextVectorizer,
     MistralAITextVectorizer,
+    MultimodalInput,
     OpenAITextVectorizer,
     VertexAIVectorizer,
     VoyageAIVectorizer,
@@ -721,9 +722,11 @@ def test_voyageai_context_model_detection():
     ctx_vectorizer, _, _ = _build_voyage_vectorizer("voyage-context-4")
     assert ctx_vectorizer.is_context is True
     assert ctx_vectorizer.is_multimodal is False
+    assert ctx_vectorizer.supports_multimodal_input is False
 
     plain_vectorizer, _, _ = _build_voyage_vectorizer("voyage-3-large")
     assert plain_vectorizer.is_context is False
+    assert plain_vectorizer.supports_multimodal_input is False
 
 
 def test_voyageai_context_embed_many_uses_contextualized_api():
@@ -838,6 +841,75 @@ def test_voyageai_multimodal_embed_many_does_not_collapse_inputs():
     args, _ = client.multimodal_embed.call_args
     # Each item is wrapped as its own single-part multimodal input.
     assert args[0] == [["Ocean waves"], ["Forest trees"]]
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.asyncio
+async def test_voyageai_interleaved_request_shape(use_async):
+    from PIL import Image
+
+    vec, client, aclient = _build_voyage_vectorizer("voyage-multimodal-3.5")
+    image = Image.new("RGB", (2, 2), "red")
+    joint = MultimodalInput(["caption", image])
+    items = [joint, "plain", image]
+
+    def swap_parts(item):
+        return (
+            MultimodalInput(item.parts[::-1])
+            if isinstance(item, MultimodalInput)
+            else item
+        )
+
+    if use_async:
+        single = await vec.aembed(joint, preprocess=swap_parts)
+        batch = await vec.aembed_many(items, batch_size=2)
+        endpoint = aclient.multimodal_embed
+    else:
+        single = vec.embed(joint, preprocess=swap_parts)
+        batch = vec.embed_many(items, batch_size=2)
+        endpoint = client.multimodal_embed
+    assert len(single) == vec.dims
+    assert len(batch) == len(items)
+    assert [call.args[0] for call in endpoint.call_args_list[-3:]] == [
+        [[image, "caption"]],
+        [["caption", image], ["plain"]],
+        [[image]],
+    ]
+
+
+def test_voyageai_interleaved_cache_round_trip(embeddings_cache):
+    from PIL import Image
+
+    vec, client, _ = _build_voyage_vectorizer("voyage-multimodal-3.5")
+    vec.cache = embeddings_cache
+    image = Image.new("CMYK", (2, 2), (0, 255, 255, 0))
+    first = MultimodalInput(["caption", image])
+    client.multimodal_embed.reset_mock()
+    expected = vec.embed(first)
+    assert vec.embed(MultimodalInput(["caption", image.copy()])) == expected
+    assert client.multimodal_embed.call_count == 1
+    vec.embed(MultimodalInput([image, "caption"]))
+    assert client.multimodal_embed.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_voyageai_batch_requires_list():
+    vec, _, _ = _build_voyage_vectorizer("voyage-multimodal-3.5")
+    with pytest.raises(TypeError, match="list"):
+        vec.embed_many("caption")
+    with pytest.raises(TypeError, match="list"):
+        await vec.aembed_many("caption")
+
+
+@pytest.mark.requires_api_keys
+def test_voyageai_interleaved_live():
+    from PIL import Image
+
+    vec = VoyageAIVectorizer(model="voyage-multimodal-3.5")
+    item = MultimodalInput(["A red square", Image.new("RGB", (64, 64), "red")])
+    result = vec.embed_many([item, "a plain caption"], input_type="document")
+    assert len(result) == 2
+    assert all(len(embedding) == vec.dims for embedding in result)
 
 
 # --- VoyageAI token-aware batching tests (mocked, no API key required) ---
