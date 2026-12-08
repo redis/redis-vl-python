@@ -352,6 +352,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         Raises:
             TypeError: If the model is not multimodal, or the file extension is
                 not an image type.
+            FileNotFoundError: If there is no file at ``image_path``.
         """
         path = Path(image_path)
         self._media_mime_type(path, ("image",))
@@ -363,6 +364,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         Raises:
             TypeError: If the model is not multimodal, or the file extension is
                 not a video type.
+            FileNotFoundError: If there is no file at ``video_path``.
         """
         path = Path(video_path)
         self._media_mime_type(path, ("video",))
@@ -494,6 +496,10 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             )
         if isinstance(content, Path):
             self._media_mime_type(content)
+            if not content.is_file():
+                # Checked before any request, so a batch with a missing file
+                # fails at once instead of after its earlier inputs are sent.
+                raise FileNotFoundError(f"No such file: {str(content)!r}")
 
     def _validate_many(self, contents: list[Any]) -> None:
         """Validate batch input without masking the validation error."""
@@ -557,17 +563,31 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         return super()._serialize_for_cache(content)
 
     @_retry_unless_permanent
+    def _request(self, contents: Any, config: Any) -> Any:
+        """Send one embed request, retrying transient provider failures.
+
+        Retrying per request means a failure re-sends only the failed request,
+        not the requests of a batch that already succeeded.
+        """
+        return self._client.models.embed_content(
+            model=self.model, contents=contents, config=config
+        )
+
+    @_retry_unless_permanent
+    async def _arequest(self, contents: Any, config: Any) -> Any:
+        """Asynchronously send one embed request, retrying transient failures."""
+        return await self._client.aio.models.embed_content(
+            model=self.model, contents=contents, config=config
+        )
+
     def _embed(self, content: Any, **kwargs) -> list[float]:
         """Generate a vector embedding for a single input."""
         contents = self._single_contents(content)
         config = self._build_config(kwargs)
-        response = self._client.models.embed_content(
-            model=self.model, contents=contents, config=config
-        )
+        response = self._request(contents, config)
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @_retry_unless_permanent
     def _embed_many(
         self, contents: list[Any], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
@@ -576,25 +596,19 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         config = self._build_config(kwargs)
         embeddings: list[list[float]] = []
         for batch in self.batchify(contents, self._request_batch_size(batch_size)):
-            response = self._client.models.embed_content(
-                model=self.model, contents=self._batch_contents(batch), config=config
-            )
+            response = self._request(self._batch_contents(batch), config)
             batch_embeddings = self._embeddings_from_response(response, len(batch))
             embeddings.extend(self._values(e) for e in batch_embeddings)
         return embeddings
 
-    @_retry_unless_permanent
     async def _aembed(self, content: Any, **kwargs) -> list[float]:
         """Asynchronously generate a vector embedding for a single input."""
         contents = self._single_contents(content)
         config = self._build_config(kwargs)
-        response = await self._client.aio.models.embed_content(
-            model=self.model, contents=contents, config=config
-        )
+        response = await self._arequest(contents, config)
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @_retry_unless_permanent
     async def _aembed_many(
         self, contents: list[Any], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
@@ -603,9 +617,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         config = self._build_config(kwargs)
         embeddings: list[list[float]] = []
         for batch in self.batchify(contents, self._request_batch_size(batch_size)):
-            response = await self._client.aio.models.embed_content(
-                model=self.model, contents=self._batch_contents(batch), config=config
-            )
+            response = await self._arequest(self._batch_contents(batch), config)
             batch_embeddings = self._embeddings_from_response(response, len(batch))
             embeddings.extend(self._values(e) for e in batch_embeddings)
         return embeddings

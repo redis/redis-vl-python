@@ -701,7 +701,7 @@ def _validation_error() -> ValidationError:
 )
 def test_transient_error_is_retried(fake_genai, monkeypatch, error):
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
-    monkeypatch.setattr(GoogleGenAIVectorizer._embed.retry, "sleep", lambda _: None)
+    monkeypatch.setattr(GoogleGenAIVectorizer._request.retry, "sleep", lambda _: None)
     client = FakeClient.instances[0]
     client.raise_exc = error
     calls_before = len(client.calls)
@@ -719,7 +719,7 @@ async def test_async_truncated_response_is_retried(fake_genai, monkeypatch, meth
         return None
 
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
-    retrying = getattr(GoogleGenAIVectorizer, f"_{method}").retry
+    retrying = GoogleGenAIVectorizer._arequest.retry
     monkeypatch.setattr(retrying, "sleep", _no_sleep)
     client = FakeClient.instances[0]
     client.raise_exc = aiohttp.ClientPayloadError("Response payload is not completed")
@@ -744,7 +744,7 @@ async def test_async_truncated_response_is_retried(fake_genai, monkeypatch, meth
 )
 def test_permanent_error_is_not_retried(fake_genai, monkeypatch, error):
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
-    monkeypatch.setattr(GoogleGenAIVectorizer._embed.retry, "sleep", lambda _: None)
+    monkeypatch.setattr(GoogleGenAIVectorizer._request.retry, "sleep", lambda _: None)
     client = FakeClient.instances[0]
     client.raise_exc = error
     calls_before = len(client.calls)
@@ -755,11 +755,40 @@ def test_permanent_error_is_not_retried(fake_genai, monkeypatch, error):
     assert len(client.calls) - calls_before == 1
 
 
+def test_transient_error_resends_only_the_failed_request(fake_genai, monkeypatch):
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda _: None)
+    vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
+    client = FakeClient.instances[0]
+    send = client.models.embed_content
+    sent = []
+
+    def fails_once_on_second_request(**kwargs):
+        sent.append([_text_of(c) for c in kwargs["contents"]])
+        if len(sent) == 2:
+            raise FakeAPIError(429)
+        return send(**kwargs)
+
+    monkeypatch.setattr(client.models, "embed_content", fails_once_on_second_request)
+    result = vectorizer.embed_many(["a", "b", "c"], batch_size=1)
+
+    assert result == [_vec("a", None), _vec("b", None), _vec("c", None)]
+    assert sent == [["a"], ["b"], ["b"], ["c"]]
+
+
+def test_missing_file_fails_before_any_request(fake_genai, tmp_path):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
+    client = FakeClient.instances[0]
+    calls_after_init = len(client.calls)
+    with pytest.raises(FileNotFoundError):
+        vectorizer.embed_many(["a", tmp_path / "missing.png"], batch_size=1)
+    assert len(client.calls) == calls_after_init
+
+
 def test_bad_key_fails_once_without_leaking_it(fake_genai, monkeypatch):
     # The dimension probe fails with a permanent error that echoes the api key:
     # it must not be retried, and the key must not reach the raised message.
     secret = "super-secret-key-12345"
-    monkeypatch.setattr(GoogleGenAIVectorizer._embed.retry, "sleep", lambda _: None)
+    monkeypatch.setattr(GoogleGenAIVectorizer._request.retry, "sleep", lambda _: None)
     monkeypatch.setattr(
         FakeClient, "raise_exc_on_init", FakeAPIError(401, f"key={secret}")
     )
