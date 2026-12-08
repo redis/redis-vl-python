@@ -211,6 +211,9 @@ class _SyncPipeline(_RecordingPipeline):
     def hgetall(self, key):
         self._queue(key)
 
+    def execute_command(self, command, key, **options):
+        self._queue(key)
+
     def execute(self):
         return self._run()
 
@@ -223,6 +226,9 @@ class _AsyncPipeline(_RecordingPipeline):
         return False
 
     async def hgetall(self, key):
+        self._queue(key)
+
+    async def execute_command(self, command, key, **options):
         self._queue(key)
 
     async def execute(self):
