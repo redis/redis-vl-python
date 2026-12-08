@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -181,3 +181,97 @@ def test_preprocess(storage_instance):
     preprocessed_data = storage_instance._preprocess(obj=data, preprocess=fn)
     assert "foo" in preprocessed_data
     assert preprocessed_data["foo"] == "bar"
+
+
+class _RecordingPipeline:
+    """A pipeline that answers HGETALL from a dict, as redis-py would."""
+
+    def __init__(self, store):
+        self.store = store
+        self.queued = []
+        self.batches = []
+
+    def _queue(self, key):
+        self.queued.append(key)
+
+    def _run(self):
+        self.batches.append(list(self.queued))
+        replies = [self.store.get(key, {}) for key in self.queued]
+        self.queued.clear()
+        return replies
+
+
+class _SyncPipeline(_RecordingPipeline):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def hgetall(self, key):
+        self._queue(key)
+
+    def execute(self):
+        return self._run()
+
+
+class _AsyncPipeline(_RecordingPipeline):
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def hgetall(self, key):
+        self._queue(key)
+
+    async def execute(self):
+        return self._run()
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["get", "aget"])
+async def test_hash_storage_get_keeps_a_none_placeholder_per_missing_key(
+    is_async, sample_hash_schema
+):
+    store = {"k1": {b"f": b"1"}, "k2": {b"f": b"2"}}
+    pipe = (_AsyncPipeline if is_async else _SyncPipeline)(store)
+    client = MagicMock()
+    client.pipeline.return_value = pipe
+    keys = ["k1", "missing", "k1", "k2", "missing"]
+    storage = HashStorage(index_schema=sample_hash_schema)
+
+    if is_async:
+        result = await storage.aget(client, keys, batch_size=2)
+    else:
+        result = storage.get(client, keys, batch_size=2)
+
+    assert result == [{"f": "1"}, None, {"f": "1"}, {"f": "2"}, None]
+    assert pipe.batches == [["k1", "missing"], ["k1", "k2"], ["missing"]]
+
+
+ITERABLE_SCHEMA = IndexSchema.from_dict(
+    {
+        "index": {"name": "t", "prefix": "t"},
+        "fields": [{"name": "title", "type": "text"}],
+    }
+)
+ITERABLE_OBJS = [{"title": "a"}, {"title": "b"}]
+
+
+async def test_write_accepts_single_pass_iterables():
+    storage = HashStorage(index_schema=ITERABLE_SCHEMA)
+    keys = ["t:1", "t:2"]
+    assert storage.write(MagicMock(), iter(ITERABLE_OBJS), keys=iter(keys)) == keys
+    client = MagicMock()
+    client.pipeline.return_value.__aenter__.return_value = AsyncMock()
+    assert await storage.awrite(client, iter(ITERABLE_OBJS), keys=iter(keys)) == keys
+
+
+@pytest.mark.parametrize("keys", [[], ["t:1"], ["t:1", "t:2", "t:3"]])
+async def test_write_rejects_mismatched_keys_before_writing(keys):
+    storage, client = HashStorage(index_schema=ITERABLE_SCHEMA), MagicMock()
+    with pytest.raises(ValueError, match="Length of keys"):
+        storage.write(client, iter(ITERABLE_OBJS), keys=iter(keys))
+    with pytest.raises(ValueError, match="Length of keys"):
+        await storage.awrite(client, iter(ITERABLE_OBJS), keys=iter(keys))
+    client.pipeline.assert_not_called()

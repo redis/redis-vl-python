@@ -11,7 +11,7 @@ There are a few ways to install RedisVL. The easiest way is to use pip.
 
 ## Install RedisVL with Pip
 
-Install `redisvl` into your Python (>=3.10) environment using `pip`:
+Install `redisvl` into your Python (>=3.11) environment using `pip`:
 
 ```bash
 $ pip install -U redisvl
@@ -32,7 +32,7 @@ $ pip install redisvl[vertexai]            # Google Vertex AI embeddings (legacy
 $ pip install redisvl[bedrock]             # AWS Bedrock embeddings
 
 # Other optional features
-$ pip install redisvl[mcp]                 # RedisVL MCP server support (Python 3.10+)
+$ pip install redisvl[mcp]                 # RedisVL MCP server support (Python 3.11+)
 $ pip install redisvl[langcache]           # LangCache managed service integration
 $ pip install redisvl[sql-redis]           # SQL query support
 $ pip install redisvl[otel]                # OpenTelemetry traces and metrics (API only)
@@ -251,6 +251,9 @@ RedisVL does not guess its way around this. A credential that cannot ask whether
 ```python
 cache = SemanticCache(
     name="llmcache",
+    # Use the model that wrote the cache: the schema check is skipped, so a
+    # different model of the same size matches the wrong entries silently.
+    vectorizer=HFTextVectorizer(model="redis/langcache-embed-v2"),
     redis_url="redis://localhost:6379",
     create_index=False,
 )

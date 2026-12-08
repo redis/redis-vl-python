@@ -3,8 +3,15 @@ import inspect
 from copy import deepcopy
 from typing import Any
 
+from redisvl.exceptions import RedisVLError
+from redisvl.index.storage import HashStorage
 from redisvl.mcp.auth import ensure_write_scope
-from redisvl.mcp.errors import MCPErrorCode, RedisVLMCPError, map_exception
+from redisvl.mcp.errors import (
+    MCPErrorCode,
+    RedisVLMCPError,
+    map_exception,
+    with_partial_write_warning,
+)
 from redisvl.redis.utils import array_to_buffer
 from redisvl.schema.schema import StorageType
 from redisvl.schema.validation import validate_object
@@ -184,8 +191,7 @@ async def _embed_many(vectorizer: Any, contents: list[str]) -> list[list[float]]
 def _vector_dtype(rt: Any) -> str:
     """Resolve the binding's vector field datatype as a lowercase string."""
     field = rt.binding.get_vector_field(rt.schema)
-    datatype = getattr(field.attrs.datatype, "value", field.attrs.datatype)
-    return str(datatype).lower()
+    return str(field.attrs.datatype).lower()
 
 
 def _validation_schema_for_record(
@@ -231,17 +237,25 @@ def _prepare_record_for_storage(
     vector_field_name = rt.binding.runtime.vector_field_name
     _validate_record(prepared, index=index, vector_field_name=vector_field_name)
 
-    if vector_field_name is None:
+    if index.schema.index.storage_type != StorageType.HASH:
         return prepared
 
-    vector_value = prepared.get(vector_field_name)
-
-    if index.schema.index.storage_type == StorageType.HASH:
-        if isinstance(vector_value, list):
-            prepared[vector_field_name] = array_to_buffer(
-                vector_value,
-                _vector_dtype(rt),
-            )
+    if vector_field_name is not None and isinstance(
+        prepared.get(vector_field_name), list
+    ):
+        prepared[vector_field_name] = array_to_buffer(
+            prepared[vector_field_name],
+            _vector_dtype(rt),
+        )
+    # Run the storage's own encodability check now, before load, so a value a
+    # hash cannot hold is the caller's invalid_request rather than a TypeError
+    # that load raises while it builds the write pipeline.
+    try:
+        HashStorage._mapping(prepared)
+    except TypeError as exc:
+        raise RedisVLMCPError(
+            str(exc), code=MCPErrorCode.INVALID_REQUEST, retryable=False
+        ) from exc
     return prepared
 
 
@@ -345,8 +359,19 @@ async def upsert_records(
             )
         except Exception as exc:
             mapped = map_exception(exc)
-            mapped.metadata["partial_write_possible"] = True
-            raise mapped from exc
+            # load raises its invalid_request errors before it writes anything,
+            # and run_guarded's own errors mean load never ran. Any other load
+            # failure, or a timeout, may have left records behind.
+            if mapped.code is MCPErrorCode.INVALID_REQUEST or not isinstance(
+                exc, (RedisVLError, TimeoutError)
+            ):
+                raise mapped from exc
+            warning = "some records may already have been written"
+            if id_field is None:
+                warning += (
+                    "; retrying without id_field writes them again under new keys"
+                )
+            raise with_partial_write_warning(mapped, warning) from exc
 
         return {
             "index": rt.binding_id,

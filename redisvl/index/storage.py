@@ -375,7 +375,9 @@ class BaseStorage(BaseModel):
             ValueError: If the length of provided keys does not match the
                 length of objects, or if validation fails.
         """
-        if keys and len(keys) != len(objects):  # type: ignore
+        objects = list(objects)
+        keys = list(keys) if keys is not None else None
+        if keys is not None and len(keys) != len(objects):
             raise ValueError("Length of keys does not match the length of objects")
 
         if batch_size is None:
@@ -386,7 +388,7 @@ class BaseStorage(BaseModel):
 
         # Pass 1: Preprocess and validate all objects
         prepared_objects = self._preprocess_and_validate_objects(
-            list(objects),  # Convert Iterable to List
+            objects,
             id_field=id_field,
             keys=keys,
             preprocess=preprocess,
@@ -454,7 +456,9 @@ class BaseStorage(BaseModel):
             ValueError: If the length of provided keys does not match the
                 length of objects, or if validation fails.
         """
-        if keys and len(keys) != len(objects):  # type: ignore
+        objects = list(objects)
+        keys = list(keys) if keys is not None else None
+        if keys is not None and len(keys) != len(objects):
             raise ValueError("Length of keys does not match the length of objects")
 
         if batch_size is None:
@@ -465,7 +469,7 @@ class BaseStorage(BaseModel):
 
         # Pass 1: Preprocess and validate all objects
         prepared_objects = self._preprocess_and_validate_objects(
-            list(objects),  # Convert Iterable to List
+            objects,
             id_field=id_field,
             keys=keys,
             preprocess=preprocess,
@@ -500,7 +504,7 @@ class BaseStorage(BaseModel):
         redis_client: SyncRedisClient,
         keys: Collection[str],
         batch_size: int | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any] | None]:
         """Retrieve objects from Redis by keys.
 
         Args:
@@ -511,7 +515,8 @@ class BaseStorage(BaseModel):
                 default batch size.
 
         Returns:
-            List[Dict[str, Any]]: List of objects pulled from redis.
+            List[Optional[Dict[str, Any]]]: One entry per key, in order;
+                None where the key does not exist.
         """
         results: list[Any] = []
 
@@ -541,7 +546,7 @@ class BaseStorage(BaseModel):
         redis_client: AsyncRedisClient,
         keys: Collection[str],
         batch_size: int | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any] | None]:
         """Asynchronously retrieve objects from Redis by keys.
 
         Args:
@@ -552,8 +557,8 @@ class BaseStorage(BaseModel):
                 default batch size.
 
         Returns:
-            Dict[str, Any]: Dictionary with keys and their corresponding
-                objects.
+            List[Optional[Dict[str, Any]]]: One entry per key, in order;
+                None where the key does not exist.
         """
         results: list[Any] = []
 
@@ -659,6 +664,28 @@ class HashStorage(BaseStorage):
             return client.hgetall(key)  # type: ignore[return-value]
         else:
             return await client.hgetall(key)  # type: ignore[return-value, misc]
+
+    # HGETALL answers a missing key with an empty hash rather than nil. An
+    # empty reply means there are no live fields to return: the key is absent,
+    # or its last field has expired and Redis has not deleted the key yet.
+    # Either way there is no document, so report None, as JSON storage does.
+
+    def get(
+        self,
+        redis_client: SyncRedisClient,
+        keys: Collection[str],
+        batch_size: int | None = None,
+    ) -> list[dict[str, Any] | None]:
+        return [obj or None for obj in super().get(redis_client, keys, batch_size)]
+
+    async def aget(
+        self,
+        redis_client: AsyncRedisClient,
+        keys: Collection[str],
+        batch_size: int | None = None,
+    ) -> list[dict[str, Any] | None]:
+        objs = await super().aget(redis_client, keys, batch_size)
+        return [obj or None for obj in objs]
 
 
 class JsonStorage(BaseStorage):

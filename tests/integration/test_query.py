@@ -334,6 +334,107 @@ def test_count_query(index, sample_data):
     assert results == 4
 
 
+def test_empty_tag_list_matches_nothing_when_combined(index, sample_data):
+    """An empty list must narrow a query, however it is combined or queried."""
+    empty = Tag("credit_score") == []
+    high = Tag("credit_score") == "high"
+    adult = Num("age") >= 18
+    fields = ["user", "credit_score", "age"]
+
+    def users(expression):
+        return {
+            doc["user"]
+            for doc in index.query(
+                FilterQuery(filter_expression=expression, return_fields=fields)
+            )
+        }
+
+    assert users(empty) == set()
+    # The failing case: an empty list beside a real clause used to be dropped.
+    assert users(high & empty) == set()
+    assert users(adult & empty) == set()
+    assert users((high & adult) & empty) == set()
+    # OR keeps the other side, as the union with the empty set does.
+    assert users(high | empty) == users(high) != set()
+    assert users(empty | high) == users(high)
+    # Not in the empty set is every document.
+    assert users((Tag("credit_score") != []) & high) == users(high)
+    # `None` stays "no constraint".
+    assert users(high & (Tag("credit_score") == None)) == users(high)
+
+    assert index.query(CountQuery(empty)) == 0
+    assert index.query(CountQuery(high | empty)) == index.query(CountQuery(high))
+
+    for expression in (empty, high & empty):
+        vector_query = VectorQuery(
+            vector=[0.1, 0.1, 0.5],
+            vector_field_name="user_embedding",
+            return_fields=fields,
+            filter_expression=expression,
+        )
+        assert index.query(vector_query) == []
+        range_query = VectorRangeQuery(
+            vector=[0.1, 0.1, 0.5],
+            vector_field_name="user_embedding",
+            return_fields=fields,
+            distance_threshold=10,
+            filter_expression=expression,
+        )
+        assert index.query(range_query) == []
+
+
+@pytest.fixture(params=["hash", "json"])
+def tenant_groups_index(request, redis_url, worker_id):
+    unique_id = str(uuid.uuid4())[:8]
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": f"tenant_groups_{worker_id}_{unique_id}",
+                "prefix": f"tg_{worker_id}_{unique_id}",
+                "storage_type": request.param,
+            },
+            "fields": [
+                {"name": "tenant", "type": "tag"},
+                {"name": "groups", "type": "tag"},
+            ],
+        },
+        redis_url=redis_url,
+    )
+    index.create(overwrite=True)
+    index.load(
+        [
+            {"id": "1", "tenant": "acme", "groups": "admins"},
+            {"id": "2", "tenant": "other", "groups": "admins"},
+        ],
+        id_field="id",
+    )
+    yield index
+    index.delete(drop=True)
+
+
+@pytest.mark.parametrize("dialect", [1, 2])
+def test_empty_tag_list_combined_across_dialects(tenant_groups_index, dialect):
+    """An empty list narrows an AND and drops out of an OR, at both dialects.
+
+    At DIALECT 1 a `|` straight after a tag clause is a syntax error, so the
+    empty side has to be dropped from an OR rather than rendered.
+    """
+    acme = Tag("tenant") == "acme"
+    empty = Tag("groups") == []
+
+    def tenants(expression):
+        query = FilterQuery(
+            filter_expression=expression, return_fields=["tenant"], dialect=dialect
+        )
+        return sorted(doc["tenant"] for doc in tenant_groups_index.query(query))
+
+    assert tenants(acme | empty) == ["acme"]
+    assert tenants(empty | acme) == ["acme"]
+    assert tenants(acme | (empty & (Tag("groups") == []))) == ["acme"]
+    assert tenants(acme & empty) == []
+    assert tenants(empty & acme) == []
+
+
 def search(
     query,
     index,
@@ -416,8 +517,12 @@ def test_filters(index, query, sample_datetimes):
     t = Tag("credit_score") == ["high", "low"]
     search(query, index, t, 6)
 
-    # Empty tag filter
+    # Empty tag filter: an empty set of tags selects no document
     t = Tag("credit_score") == []
+    search(query, index, t, 0)
+
+    # `None` is the way to ask for no constraint
+    t = Tag("credit_score") == None
     search(query, index, t, 7)
 
     # Simple Numeric Filter
@@ -468,8 +573,20 @@ def test_filters(index, query, sample_datetimes):
     t = Text("description") != 'high stress,"'
     search(query, index, t, 6)
 
-    # Test empty filters
-    t = Text("job") % ""
+    # Backslashes with a phrase after them. Left raw, one makes the parser pair
+    # the first phrase's closing quote with the second's opening one, and the
+    # re-paired query silently matches nothing. The one inside `engi\neer` is
+    # dropped rather than splitting the term, or that phrase matches nothing.
+    t = (Text("job") == "engi\\neer\\") | (Text("job") == "doctor\\")
+    search(query, index, t, 4)
+
+    # A kept escape pair at the end of a phrase is spaced off its closing quote,
+    # which only Redis can confirm: unspaced, the next phrase is a syntax error.
+    t = (Text("job") == "engineer\\\\") | (Text("job") == "doctor")
+    search(query, index, t, 2)
+
+    # `None` is no constraint; an empty string is refused (see the unit tests)
+    t = Text("job") % None
     search(query, index, t, 7)
 
     # Timestamps
@@ -499,6 +616,58 @@ def test_filters(index, query, sample_datetimes):
         sample_datetimes["high"] - timedelta(seconds=1),
     )
     search(query, index, ts, 3)
+
+
+@pytest.fixture
+def phrase_index(client, worker_id):
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": f"phrase_index_{worker_id}",
+                "prefix": f"phrase_{worker_id}",
+                "storage_type": "hash",
+            },
+            "fields": [{"name": "body", "type": "text"}],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True, drop=True)
+    yield index
+    index.delete(drop=True)
+
+
+# The query parser differs between dialects, so each case runs under both.
+@pytest.mark.parametrize("dialect", [1, 2])
+@pytest.mark.parametrize(
+    "stored, neighbour",
+    [
+        # An escaped separator, which the indexer joins into one term.
+        ("foo\\-bar", "foo bar"),
+        # A lone underscore, which DIALECT 1 drops from a phrase unless escaped.
+        ("hello _ world", "hello world"),
+        # Escaped letters, whose backslashes the indexer drops.
+        ("Users\\bob", "Users bob"),
+        # A control character, which the indexer drops.
+        ("hello world\nnext", "hello world next"),
+        # A bare `$`, where the indexer splits terms and the parser does not.
+        ("price $100", "price100"),
+        # Bare `@` and `:`, which DIALECT 1 reads as query syntax in a phrase.
+        ("user@x.com noon 10:30", "user noon x.com 10:30"),
+    ],
+)
+def test_text_phrase_matches_the_document_holding_it(
+    phrase_index, stored, neighbour, dialect
+):
+    # The neighbour holds the terms a phrase gets if it misreads the one
+    # character that differs, so a misread finds it instead of the original.
+    phrase_index.load([{"body": stored}, {"body": neighbour}])
+
+    def bodies(expression):
+        query = FilterQuery(expression, return_fields=["body"], dialect=dialect)
+        return [doc["body"] for doc in phrase_index.query(query)]
+
+    assert bodies(Text("body") == stored) == [stored]
+    assert bodies(Text("body") != stored) == [neighbour]
 
 
 def test_manual_string_filters(index, query):
@@ -674,17 +843,17 @@ def test_no_content_query_returns_ids(index, sample_data):
 
 
 def test_sort_filter_query(index, sorted_filter_query):
-    t = Text("job") % ""
+    t = Text("job") % None
     search(sorted_filter_query, index, t, 7, sort=True)
 
 
 def test_sort_vector_query(index, sorted_vector_query):
-    t = Text("job") % ""
+    t = Text("job") % None
     search(sorted_vector_query, index, t, 7, sort=True)
 
 
 def test_sort_range_query(index, sorted_range_query):
-    t = Text("job") % ""
+    t = Text("job") % None
     search(sorted_range_query, index, t, 7, sort=True)
 
 
@@ -1171,6 +1340,25 @@ def missing_fields_index(worker_id, client):
     missing_index.delete(drop=True)
 
 
+def test_empty_string_tag_matches_the_empty_value_only(missing_fields_index):
+    """`""` is a tag value of its own, as `INDEXEMPTY` makes it on the server."""
+    missing_index, prefix = missing_fields_index
+
+    def ids(expression):
+        query = FilterQuery(filter_expression=expression, return_fields=["id"])
+        return {result["id"] for result in missing_index.query(query)}
+
+    assert ids(Tag("category") == "") == {f"{prefix}:empty_strings"}
+    assert ids(Tag("category") == [""]) == {f"{prefix}:empty_strings"}
+    assert f"{prefix}:empty_strings" not in ids(Tag("category") != "")
+    assert f"{prefix}:complete" in ids(Tag("category") != "")
+    assert ids((Tag("category") == "") & (Num("price") > 100)) == {
+        f"{prefix}:empty_strings"
+    }
+    # An empty list still selects nothing, and is not the empty-string tag.
+    assert ids(Tag("category") == []) == set()
+
+
 def test_basic_missing_field_queries(missing_fields_index):
     """
     Test the fundamental is_missing() functionality across all supported field types.
@@ -1363,14 +1551,6 @@ def test_complex_missing_field_combinations(missing_fields_index):
     assert len(results) == 1
     assert results[0]["id"] == f"{prefix}:mostly_missing"
 
-    # Find documents complete enough for display (have both title AND category)
-    display_ready_documents = FilterQuery(
-        filter_expression=(Text("title") != "") & (Tag("category") != ""),
-        return_fields=["id", "title", "category"],
-    )
-    results = missing_index.query(display_ready_documents)
-    assert len(results) >= 2  # Should find complete and zero_price documents
-
 
 def test_data_quality_completeness_analysis(missing_fields_index):
     """
@@ -1405,14 +1585,6 @@ def test_data_quality_completeness_analysis(missing_fields_index):
     assert (
         completion_rate > 0.3
     )  # At least 30% of docs should be complete with test data
-
-    # Identify records ready for public display (quality threshold check)
-    display_ready = FilterQuery(
-        filter_expression=Text("title") != "",
-        return_fields=["id", "title", "description"],
-    )
-    results = missing_index.query(display_ready)
-    assert len(results) >= 1  # Should have at least some displayable documents
 
 
 def test_missing_fields_workflow_filtering(missing_fields_index):
@@ -1543,3 +1715,72 @@ def test_vector_range_query_with_raw_string_union_filter(index):
     results = index.query(query)
 
     assert [result["user"] for result in results] == ["john"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["back`tick", "tab\tsep", "line\nbreak", "cr\rx", "vt\x0bx", "ff\x0cx"],
+    ids=["backtick", "tab", "newline", "carriage-return", "vertical-tab", "form-feed"],
+)
+def test_tag_filter_matches_values_with_backtick_or_ascii_whitespace(
+    client, redis_test_name, value
+):
+    """Tag values with a backtick or ASCII whitespace inside them match with `==`, `!=` and `%`."""
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("tag_escape"),
+                "prefix": redis_test_name("tag_escape_doc"),
+                "storage_type": "hash",
+            },
+            "fields": [{"name": "tag", "type": "tag"}],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True)
+    try:
+        index.load(
+            [{"id": "1", "tag": value}, {"id": "2", "tag": "other"}], id_field="id"
+        )
+
+        def ids(expression):
+            query = FilterQuery(filter_expression=expression, return_fields=["id"])
+            return sorted(doc["id"].split(":")[-1] for doc in index.query(query))
+
+        assert ids(Tag("tag") == value) == ["1"]
+        assert ids(Tag("tag") != value) == ["2"]
+        assert ids(Tag("tag") % (value[:-1] + "*")) == ["1"]
+    finally:
+        index.delete(drop=True)
+
+
+@pytest.mark.parametrize("value", ["ab\n", "\tlead"], ids=["trailing", "leading"])
+def test_tag_filter_matches_hash_values_with_edge_whitespace(
+    client, redis_test_name, value
+):
+    """A HASH index trims whitespace at the ends of a tag value, and the filter still matches it."""
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("tag_edge"),
+                "prefix": redis_test_name("tag_edge_doc"),
+                "storage_type": "hash",
+            },
+            "fields": [{"name": "tag", "type": "tag"}],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True)
+    try:
+        index.load(
+            [{"id": "1", "tag": value}, {"id": "2", "tag": "other"}], id_field="id"
+        )
+
+        def ids(expression):
+            query = FilterQuery(filter_expression=expression, return_fields=["id"])
+            return sorted(doc["id"].split(":")[-1] for doc in index.query(query))
+
+        assert ids(Tag("tag") == value) == ["1"]
+        assert ids(Tag("tag") != value) == ["2"]
+    finally:
+        index.delete(drop=True)

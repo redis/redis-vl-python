@@ -7,11 +7,13 @@ from redis import Redis
 from redis.asyncio import Redis as AsyncRedis
 
 from redisvl.extensions.cache.embeddings import EmbeddingsCache
+from redisvl.extensions.cache.llm import SemanticCache
 from redisvl.extensions.router.semantic import SemanticRouter
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.query.sql import SQLQuery
 from redisvl.schema import IndexSchema
 from redisvl.utils.utils import assert_no_warnings
+from redisvl.utils.vectorize import CustomVectorizer
 
 
 def _schema_dict(name: str = "idx") -> dict:
@@ -433,8 +435,8 @@ def test_base_cache_async_client_reconnects_on_a_second_event_loop():
     An ``asyncio.Lock`` records the loop that first contends it and rejects
     every other, so a lock held for the cache's lifetime turned the
     documented reconnect into a ``RuntimeError`` whenever it landed on a new
-    loop -- a second ``asyncio.run``, a fresh pytest-asyncio loop, a notebook
-    cell. Driven from a sync test because it needs two real loops.
+    loop -- a second ``asyncio.run`` or a fresh pytest-asyncio loop. Driven
+    from a sync test because it needs two real loops.
     """
     cache = EmbeddingsCache(redis_url="redis://localhost:6379")
     created = []
@@ -465,6 +467,61 @@ def test_base_cache_async_client_reconnects_on_a_second_event_loop():
         asyncio.run(race())
 
     assert len(created) == 2, "each loop should get exactly one client"
+
+
+def test_async_search_index_reconnects_on_a_second_event_loop():
+    """Reconnecting after ``disconnect`` must work on a fresh event loop.
+
+    The locks guarding lazy client and SQL executor creation used to live for
+    the index's lifetime; an ``asyncio.Lock`` rejects any loop but the one
+    that first contended it. Two racing SQL queries per loop contend both
+    locks, since each query fetches the client first -- a single caller
+    passes either way.
+    """
+    index = AsyncSearchIndex(
+        IndexSchema.from_dict(_schema_dict("async-index")),
+        redis_url="redis://localhost:6379",
+    )
+    created = []
+
+    async def factory(*args, **kwargs):
+        await asyncio.sleep(0)  # the suspension the real factory introduces
+        client = AsyncMock(name=f"client{len(created)}")
+        created.append(client)
+        return client
+
+    async def create_async_executor(client, **kwargs):
+        await asyncio.sleep(0)  # suspends while holding the executor lock
+        executor = MagicMock()
+        executor.execute = AsyncMock(return_value=SimpleNamespace(rows=[]))
+        return executor
+
+    sql_redis = SimpleNamespace(
+        create_async_executor=AsyncMock(side_effect=create_async_executor)
+    )
+    query = SQLQuery("SELECT * FROM idx")
+
+    async def race():
+        await asyncio.gather(index._sql_query(query), index._sql_query(query))
+
+    async def connect_then_disconnect():
+        await race()
+        await index.disconnect()
+
+    with (
+        patch.dict("sys.modules", {"sql_redis": sql_redis}),
+        patch(
+            "redisvl.index.index.RedisConnectionFactory._get_aredis_connection",
+            new=factory,
+        ),
+    ):
+        asyncio.run(connect_then_disconnect())
+        asyncio.run(race())
+
+    assert len(created) == 2, "each loop should get exactly one client"
+    assert (
+        sql_redis.create_async_executor.await_count == 2
+    ), "each loop should create exactly one SQL executor"
 
 
 def test_sql_query_uses_connection_factory_for_redis_url():
@@ -589,3 +646,64 @@ def test_wrong_flavour_guard_catches_specced_mocks():
         SearchIndex(schema, redis_client=MagicMock(spec=AsyncRedis))
 
     assert SearchIndex(schema, redis_client=MagicMock()) is not None
+
+
+def _run_twice(cache, disconnect):
+    """Use the async client on two loops, disconnecting in between."""
+    created = []
+
+    def make(*args, **kwargs):
+        created.append(AsyncMock())
+        return created[-1]
+
+    async def amake(*args, **kwargs):
+        return make()
+
+    async def use():
+        client = await cache._get_async_redis_client()
+        if isinstance(cache, SemanticCache):
+            assert (await cache._get_async_index())._redis_client is client
+        if disconnect == "adisconnect":
+            await cache.adisconnect()
+        else:
+            cache.disconnect()
+
+    base = "redisvl.extensions.cache.base.RedisConnectionFactory"
+    with (
+        patch(f"{base}.sync_to_async_redis", side_effect=make),
+        patch(f"{base}._get_aredis_connection", side_effect=amake),
+    ):
+        asyncio.run(use())
+        asyncio.run(use())
+    assert len(created) == 2
+    return created
+
+
+@pytest.mark.parametrize("disconnect", ["disconnect", "adisconnect"])
+def test_cache_releases_async_client_derived_from_sync_client(disconnect):
+    provided = MagicMock(spec=Redis)
+    first, _ = _run_twice(EmbeddingsCache(redis_client=provided), disconnect)
+    assert first.aclose.await_count == (disconnect == "adisconnect")
+    provided.close.assert_not_called()
+
+
+def test_semantic_cache_disconnect_drops_its_async_index():
+    cache = SemanticCache(
+        name="reconnect",
+        vectorizer=CustomVectorizer(lambda text: [0.1, 0.2, 0.3]),
+        redis_url="redis://localhost:6379",
+        create_index=False,
+    )
+    _run_twice(cache, "disconnect")
+
+
+@pytest.mark.parametrize("disconnect_method", ["disconnect", "adisconnect"])
+def test_cache_disconnect_preserves_supplied_async_client(disconnect_method):
+    provided = AsyncMock()
+    cache = EmbeddingsCache(async_redis_client=provided)
+    if disconnect_method == "adisconnect":
+        asyncio.run(cache.adisconnect())
+    else:
+        cache.disconnect()
+    assert cache._async_redis_client is provided
+    provided.aclose.assert_not_awaited()

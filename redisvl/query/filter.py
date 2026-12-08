@@ -2,7 +2,7 @@ import datetime
 import math
 import numbers
 import re
-from enum import Enum
+from enum import Enum, StrEnum
 from functools import wraps
 from typing import Any, Callable
 
@@ -12,7 +12,7 @@ from redisvl.utils.token_escaper import TokenEscaper
 # mypy: disable-error-code="override"
 
 
-class Inclusive(str, Enum):
+class Inclusive(StrEnum):
     """Enum for valid inclusive options"""
 
     BOTH = "both"
@@ -116,7 +116,29 @@ def check_operator_misuse(func: Callable) -> Callable:
 
 
 class Tag(FilterField):
-    """A Tag filter can be applied to Tag fields"""
+    """A Tag filter can be applied to Tag fields
+
+    Note:
+        Empty values follow Redis, which has no syntax for an empty set of
+        tags. ``None`` means no constraint and renders ``*``. An empty
+        collection (``[]``, ``()``, ``set()``, or one holding only ``None``)
+        selects no tag, so ``==`` and ``%`` match no document: ``&`` with it
+        matches nothing, and ``|`` leaves the other side's matches unchanged.
+        ``!=`` an empty collection excludes nothing and renders ``*``. ``""`` is
+        a tag of its own, rendered ``@field:{""}``. That needs DIALECT 2 or
+        later and ``INDEXEMPTY`` on the field; without ``INDEXEMPTY`` the
+        server rejects it in some query positions and silently returns results
+        in others, so do not use it on such a field. ``Text`` refuses ``""``
+        because its server-side failure happens even on a correctly indexed
+        field; this one only on a field indexed without ``INDEXEMPTY``.
+
+    .. code-block:: python
+
+        from redisvl.query.filter import Tag
+
+        allowed = (Tag("tenant") == "acme") & (Tag("groups") == user_groups)
+        # user_groups == []  ->  matches no document
+    """
 
     OPERATORS: dict[FilterOperator, str] = {
         FilterOperator.EQ: "==",
@@ -132,27 +154,26 @@ class Tag(FilterField):
     }
     SUPPORTED_VAL_TYPES = (list, set, tuple, str, type(None))
 
-    # A tag clause holds its alternatives in braces, so an unescaped `|` inside
-    # one value reads as a union rather than as part of the value. Values are
-    # escaped individually before being joined, so the list form that renders a
-    # union deliberately still works. Only the non-wildcard path uses this: the
-    # `%` operator keeps `|` live as a union between patterns.
-    escaper: TokenEscaper = TokenEscaper(
-        escape_chars_re=re.compile(TokenEscaper.TAG_ESCAPED_CHARS)
-    )
+    # `==` and `!=` escape each value with `TAG_VALUE_ESCAPED_CHARS`, so a `|`
+    # inside one value is literal. Values are escaped individually before being
+    # joined, so the list form that renders a union deliberately still works.
+    # `%` uses `TAG_PATTERN_ESCAPED_CHARS`, which keeps `*`, `?` and `|` live.
+    escaper: TokenEscaper = TokenEscaper.for_tags()
+
+    # RediSearch has no empty tag set: `@f:{}` is a syntax error, and an empty
+    # collection of tags selects no tag at all. So it is rendered as a
+    # contradiction over this value, which no document can satisfy. The value
+    # is arbitrary; only the contradiction matters.
+    _NO_MATCH_TAG = "redisvl_no_match"
 
     def _set_tag_value(
-        self, other: list[str] | set[str] | str, operator: FilterOperator
+        self, other: list[str] | set[str] | str | None, operator: FilterOperator
     ):
         if isinstance(other, (list, set, tuple)):
             try:
-                # "if val" clause removes non-truthy values from list
-                other = [str(val) for val in other if val]
+                other = [str(val) for val in other if val is not None]
             except ValueError:
                 raise ValueError("All tags within collection must be strings")
-        # above to catch the "" case
-        elif not other:
-            other = []
         elif isinstance(other, str):
             other = [other]
 
@@ -222,19 +243,42 @@ class Tag(FilterField):
     def _formatted_tag_value(self) -> str:
         # For LIKE operator, preserve wildcards (*) in the pattern
         preserve_wildcards = self._operator == FilterOperator.LIKE
+        # An empty tag has no characters to escape, and RediSearch spells it
+        # as a quoted empty string.
         return "|".join(
-            [self.escaper.escape(tag, preserve_wildcards) for tag in self._value]
+            [
+                self.escaper.escape(tag, preserve_wildcards) if tag else '""'
+                for tag in self._value
+            ]
         )
 
     def __str__(self) -> str:
         """Return the Redis Query string for the Tag filter"""
-        if not self._value:
+        if self._value is None:
             return "*"
+
+        if not self._value:
+            if self._operator == FilterOperator.NE:
+                return "*"
+            return _NO_MATCH_TEMPLATE.format(field=self._field, tag=self._NO_MATCH_TAG)
 
         return self.OPERATOR_MAP[self._operator] % (
             self._field,
             self._formatted_tag_value,
         )
+
+
+_NO_MATCH_TEMPLATE = "(@{field}:{{{tag}}} -@{field}:{{{tag}}})"
+# The same field on both sides, or it is not a contradiction.
+_NO_MATCH = re.compile(
+    r"\(@(?P<field>[^:\s]+):\{%(tag)s\} -@(?P=field):\{%(tag)s\}\)"
+    % {"tag": re.escape(Tag._NO_MATCH_TAG)}
+)
+
+
+def _matches_nothing(rendered: str) -> bool:
+    """Report whether a rendered filter is exactly the no-match clause."""
+    return _NO_MATCH.fullmatch(rendered) is not None
 
 
 def _coerce_to_number(value: Any, owner: str, name: str) -> int | float:
@@ -701,29 +745,124 @@ class Num(FilterField):
             return self.OPERATOR_MAP[self._operator] % (self._field, self._value)
 
 
-# A double quote is the only character that can terminate a quoted phrase, so it
-# is the only one that needs replacing. (A trailing backslash does not terminate
-# one either -- `@f:("x\")` parses as the term `x\`.)
-#
-# Replaced rather than escaped, because escaping is symmetric: a backslash joins
-# the separator into the term, so `@f:("say \"hi\" now")` asks for a term with a
-# quote in it, and RedisVL writes documents unescaped. On `==` that matches
-# nothing, and on `!=` the unmatchable phrase makes the negation match
-# everything. A space is what the tokenizer left at that position anyway.
-_PHRASE_UNSAFE = re.compile(r'"')
+# The characters a backslash may escape inside a quoted phrase: the term
+# separators, whose escape the query parser and the indexer both read as joining
+# the character into the term, and the backslash itself. The underscore is not
+# a separator, but its escape stays too: the indexer keeps it in the term, and
+# under DIALECT 1 the parser drops a `_` that stands alone as a term of a
+# phrase. The quote is left out because escaping one is what moves a phrase's
+# end, and the tab because the indexer drops an escaped tab. The MCP filter
+# backstop accepts a phrase only if its escapes come from this set, and reads
+# it from here.
+_PHRASE_ESCAPABLE = frozenset(" !#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+
+# Control characters, which the indexer drops from a term. The tab separates
+# terms instead, so it is left alone unless escaped, and NUL ends the indexed
+# text altogether, so a value holding one is refused rather than rendered.
+_PHRASE_DROPPED = frozenset(map(chr, [*range(0x01, 0x09), *range(0x0A, 0x20), 0x7F]))
+
+# What the indexer drops together with the backslash escaping it.
+_PHRASE_UNESCAPED = _PHRASE_DROPPED | {"\t"}
+
+# What the indexer splits terms at, among the characters a rendered phrase body
+# can still hold unescaped.
+_TERM_SEPARATORS = (_PHRASE_ESCAPABLE - {"\\", "_"}) | {"\t"}
+
+
+def _phrase_value(value: str) -> str:
+    """Return `value` as the body of a quoted phrase that ends where it appears to.
+
+    Each character goes the way the indexer took it, so the phrase asks for the
+    terms the document stored:
+
+    - A backslash before a character in `_PHRASE_ESCAPABLE` stays, since the
+      parser joins that pair into the term as the indexer did (`foo\\-bar`
+      indexes `foo-bar`).
+    - A control character goes, with any backslash before it, and so does an
+      escaped tab.
+    - Any other backslash goes, as the indexer dropped it where the parser
+      would keep it (`C:\\Users\\bob` indexes `usersbob`).
+    - A `"` or any other bare term separator becomes a space. The indexer
+      split terms at each, so the phrase asks for the same terms, while the
+      parser would misread some: it ends the phrase at a quote, keeps a `$`
+      inside the term, and under DIALECT 1 rejects `:`, `@`, `-` and a dozen
+      more as syntax.
+    - A bare `_` is escaped, since DIALECT 1 drops one that stands alone as a
+      term of the phrase, while the indexer kept it.
+
+    Some stored text stays out of reach. An escaped quote cannot be carried,
+    and the parser reads an escaped backslash differently from the indexer:
+    before `_` it drops it, and it reads a run of them as one.
+
+    A body ending in a backslash makes the parser pair the closing quote with a
+    later one, so a space follows it. (The membership tests rely on an empty
+    slice being in neither set.)
+
+    Raises:
+        ValueError: If `value` leaves no term, such as one of nothing but
+            separators, since the phrase would then match no document with
+            `==` and every document with `!=`. Also if it holds a NUL, since
+            the indexer stops reading a document's text there, so no phrase
+            matches what a document holding that value stored.
+    """
+    if "\x00" in value:
+        raise ValueError(f"Text value {value!r} holds a NUL, which cannot be matched")
+
+    body = []
+    position = 0
+    while position < len(value):
+        character = value[position]
+        if character == "\\":
+            following = value[position + 1 : position + 2]
+            if following in _PHRASE_ESCAPABLE:
+                body.append(character + following)
+            if following in _PHRASE_ESCAPABLE or following in _PHRASE_UNESCAPED:
+                position += 2
+                continue
+        elif character == '"' or character in _TERM_SEPARATORS:
+            body.append(" ")
+        elif character == "_":
+            body.append("\\_")
+        elif character not in _PHRASE_DROPPED:
+            body.append(character)
+        position += 1
+
+    rendered = "".join(body)
+    # A kept escape pair is a term of its own; otherwise a term needs a
+    # character the indexer does not separate at.
+    if "\\" not in rendered and all(c in _TERM_SEPARATORS for c in rendered):
+        raise ValueError(
+            f"Text value {value!r} leaves no searchable term to match as a phrase"
+        )
+    if rendered.endswith("\\"):
+        rendered += " "
+    return rendered
 
 
 class Text(FilterField):
     """A Text is a FilterField representing a text field in a Redis index.
 
     Note:
-        ``==`` and ``!=`` match the value as a quoted phrase. Any ``"`` in the
-        value becomes a space first, so the value cannot close that phrase; a
-        quote already separates tokens at index time, so this matches the same
-        documents that escaping it never could. A value of nothing but quotes
-        therefore becomes an empty phrase, which ``==`` matches no document
-        against. ``%`` is the pattern operator and interpolates its value
-        untouched.
+        ``==`` and ``!=`` match the value as a literal phrase, read the way
+        the document's own text was indexed: punctuation separates terms, and
+        a ``\\`` joins what follows it into the term, so ``user@x.com``,
+        ``C:\\Users\\bob`` and ``foo\\-bar`` each match a document holding
+        that text, under any query dialect. Stored text with an escaped quote
+        (``\\"``), or with an escaped backslash before ``_`` or before
+        another escaped backslash, cannot be matched this way, and an index
+        with a ``LANGUAGE`` that tokenizes differently, such as Chinese, may
+        miss text the default tokenizer would split. A value that leaves no
+        term, such as one of nothing but punctuation or whitespace, raises
+        ``ValueError``, since it could match no document with ``==`` and
+        would match every document with ``!=``. So does a value holding a
+        NUL, because the indexer stops reading text there. Stopwords are not
+        checked, as they depend on the index: under DIALECT 1 a phrase that
+        starts with one is a syntax error, and under later dialects a phrase
+        of nothing but stopwords matches no document with ``==`` and every
+        document with ``!=``. ``%`` is the pattern operator and interpolates
+        its value untouched.
+
+        An empty string raises ``ValueError``; pass ``None`` for no constraint.
     """
 
     OPERATORS: dict[FilterOperator, str] = {
@@ -744,6 +883,30 @@ class Text(FilterField):
     # opts out here.
     _RAW_VALUE_OPERATORS = frozenset({FilterOperator.LIKE})
 
+    def _set_value(
+        self,
+        val: Any,
+        val_type: type | tuple[type, ...],
+        operator: FilterOperator,
+    ):
+        """Refuse a value no filter can ask for before storing it, so that
+        rendering a stored value never raises."""
+        if isinstance(val, str) and not val:
+            # `@f:("")` is how RediSearch asks for an empty string, but after a
+            # TAG clause the server checks it against that tag field's
+            # `INDEXEMPTY` instead of this field's (measured on 8.4: `@t:{a}
+            # @x:("")` fails with `x` indexed empty, `@x:("") @t:{a}` does not).
+            # Rendering it would make a filter's meaning depend on operand
+            # order, so it is refused. `None` is how to ask for no constraint,
+            # and `is_missing()` finds an absent field.
+            raise ValueError(
+                f"{self.__class__.__name__} value must be a non-empty string; "
+                "pass None for no constraint"
+            )
+        if isinstance(val, str) and operator not in self._RAW_VALUE_OPERATORS:
+            _phrase_value(val)
+        super()._set_value(val, val_type, operator)
+
     @check_operator_misuse
     def __eq__(self, other: str) -> "FilterExpression":
         """Create a Text equality filter expression. These expressions yield
@@ -751,6 +914,10 @@ class Text(FilterField):
 
         Args:
             other (str): The text value to filter on.
+
+        Raises:
+            ValueError: If the value is empty, holds a NUL, or leaves no
+                searchable term.
 
         .. code-block:: python
 
@@ -770,6 +937,10 @@ class Text(FilterField):
 
         Args:
             other (str): The text value to filter on.
+
+        Raises:
+            ValueError: If the value is empty, holds a NUL, or leaves no
+                searchable term.
 
         .. code-block:: python
 
@@ -812,15 +983,12 @@ class Text(FilterField):
 
     def __str__(self) -> str:
         """Return the Redis Query string for the Text filter"""
-        if not self._value:
+        if self._value is None:
             return "*"
 
         value = self._value
         if self._operator not in self._RAW_VALUE_OPERATORS:
-            # Substituting a space never empties the value, so the phrase always
-            # holds at least one character and never trips the `INDEXEMPTY`
-            # error that a literal `@field:("")` raises.
-            value = _PHRASE_UNSAFE.sub(" ", value)
+            value = _phrase_value(value)
 
         return self.OPERATOR_MAP[self._operator] % (
             self._field,
@@ -863,6 +1031,15 @@ class FilterExpression:
         )
 
     Note:
+        A filter that can match no document, such as ``Tag("g") == []``, is
+        rendered as a clause that matches nothing. It is kept in an ``&``,
+        where it narrows the result to nothing, and dropped from a ``|``, where
+        the other operand already is the result. ``*`` (from ``None``, or
+        ``!=`` an empty collection) constrains nothing and is elided from both
+        operators, so ``(Tag("f") == None) | (Tag("g") == [])`` still matches
+        nothing.
+
+    Note:
         Filter expressions are typically not called directly. Instead they are
         built by combining filter statements using the & and | operators.
 
@@ -894,6 +1071,20 @@ class FilterExpression:
         if _left == "*" != _right:
             return _right
         if _right == "*" != _left:
+            return _left
+        # A union with nothing is the other operand, so the no-match clause is
+        # dropped from `|`. It also has to be: at DIALECT 1 a `|` straight after
+        # a tag clause's closing brace is a syntax error, so `(@a:{x} | <no
+        # match>)` would fail where `@a:{x}` alone, as `main` rendered it,
+        # succeeds. It is kept in `&`, where it is what narrows the result.
+        if operator_str.strip() == "|":
+            if _matches_nothing(_right):
+                return _left
+            if _matches_nothing(_left):
+                return _right
+        elif _matches_nothing(_left) and _matches_nothing(_right):
+            # Nothing and nothing is nothing. Reducing it to one clause lets an
+            # enclosing `|` drop it too, so `x | ([] & [])` renders `x`.
             return _left
         return f"({_left}{operator_str}{_right})"
 
@@ -948,7 +1139,7 @@ def is_match_all_filter(filter_expression: str | FilterExpression | None) -> boo
 def render_filter(filter_expression: str | FilterExpression | None) -> str | None:
     """Render a filter expression, or None when it selects every document.
 
-    A ``None``, empty, or wildcard (``*``) filter contributes no clause to a
+    A ``None``, empty-string, or wildcard (``*``) filter contributes no clause to a
     query: ``*`` is only valid as an entire query, never as one operand of an
     intersection.
 

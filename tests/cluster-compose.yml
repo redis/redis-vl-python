@@ -1,3 +1,11 @@
+# Every node announces host.docker.internal, which is the address it gossips to
+# its peers and hands to clients in MOVED redirects, so the name has to resolve
+# both inside the containers and on the host running the tests.
+# - Inside: Docker Desktop provides the name; Linux Docker Engine (GitHub's
+#   ubuntu runners) needs the `extra_hosts` mapping on every container below.
+# - On the host: add `127.0.0.1 host.docker.internal` to the hosts file, as the
+#   `cluster-tests` job in .github/workflows/test.yml does. macOS does not
+#   resolve the name by default either.
 services:
   # Each xdist worker runs its own cluster on its own ports, taken from
   # REDIS_CLUSTER_PORT_PREFIX, which `redis_cluster_container` in
@@ -19,6 +27,8 @@ services:
       - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}1
       - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}1
       - --protected-mode no
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${REDIS_CLUSTER_PORT_PREFIX:-700}1:${REDIS_CLUSTER_PORT_PREFIX:-700}1"
       - "1${REDIS_CLUSTER_PORT_PREFIX:-700}1:1${REDIS_CLUSTER_PORT_PREFIX:-700}1"
@@ -36,6 +46,8 @@ services:
       - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}2
       - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}2
       - --protected-mode no
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${REDIS_CLUSTER_PORT_PREFIX:-700}2:${REDIS_CLUSTER_PORT_PREFIX:-700}2"
       - "1${REDIS_CLUSTER_PORT_PREFIX:-700}2:1${REDIS_CLUSTER_PORT_PREFIX:-700}2"
@@ -53,6 +65,8 @@ services:
       - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}3
       - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}3
       - --protected-mode no
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${REDIS_CLUSTER_PORT_PREFIX:-700}3:${REDIS_CLUSTER_PORT_PREFIX:-700}3"
       - "1${REDIS_CLUSTER_PORT_PREFIX:-700}3:1${REDIS_CLUSTER_PORT_PREFIX:-700}3"
@@ -70,6 +84,8 @@ services:
       - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}4
       - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}4
       - --protected-mode no
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${REDIS_CLUSTER_PORT_PREFIX:-700}4:${REDIS_CLUSTER_PORT_PREFIX:-700}4"
       - "1${REDIS_CLUSTER_PORT_PREFIX:-700}4:1${REDIS_CLUSTER_PORT_PREFIX:-700}4"
@@ -87,6 +103,8 @@ services:
       - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}5
       - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}5
       - --protected-mode no
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${REDIS_CLUSTER_PORT_PREFIX:-700}5:${REDIS_CLUSTER_PORT_PREFIX:-700}5"
       - "1${REDIS_CLUSTER_PORT_PREFIX:-700}5:1${REDIS_CLUSTER_PORT_PREFIX:-700}5"
@@ -104,12 +122,18 @@ services:
       - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}6
       - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}6
       - --protected-mode no
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${REDIS_CLUSTER_PORT_PREFIX:-700}6:${REDIS_CLUSTER_PORT_PREFIX:-700}6"
       - "1${REDIS_CLUSTER_PORT_PREFIX:-700}6:1${REDIS_CLUSTER_PORT_PREFIX:-700}6"
 
   redis-cluster-setup:
     image: "redis:8.4"
+    # `redis-cli --cluster create` reconnects to every node at its announced
+    # address once the nodes have met, so this container needs the name too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - redis-node-1
       - redis-node-2

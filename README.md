@@ -45,7 +45,7 @@ Perfect for building **RAG pipelines** with real-time retrieval, **AI agents** w
 
 ## Installation
 
-Install `redisvl` into your Python (>=3.10) environment using `pip`:
+Install `redisvl` into your Python (>=3.11) environment using `pip`:
 
 ```bash
 pip install redisvl
@@ -88,6 +88,13 @@ This runs Redis 8+ with built-in vector search capabilities.
 <summary><b>Redis Enterprise</b> - Commercial, self-hosted database</summary>
 
 [Redis Enterprise](https://redis.io/enterprise/) provides enterprise-grade features for production deployments.
+
+</details>
+
+<details>
+<summary><b>Flex databases</b> - Datasets that extend beyond RAM</summary>
+
+Flex databases use both RAM and flash storage. [Redis Search on Flex](https://redis.io/docs/latest/operate/rs/flex/search/) is in preview and can store HNSW vector indexes on flash. In your RedisVL schema, set `rerank` explicitly on each disk HNSW vector field.
 
 </details>
 
@@ -326,12 +333,12 @@ Integrate with popular embedding providers to greatly simplify the process of ve
 
 - [AzureOpenAI](https://docs.redisvl.com/en/stable/api/vectorizer.html#azureopenaitextvectorizer)
 - [Cohere](https://docs.redisvl.com/en/stable/api/vectorizer.html#coheretextvectorizer)
-- [Custom](https://docs.redisvl.com/en/stable/api/vectorizer.html#customtextvectorizer)
-- [GCP VertexAI](https://docs.redisvl.com/en/stable/api/vectorizer.html#vertexaitextvectorizer)
+- [Custom](https://docs.redisvl.com/en/stable/api/vectorizer.html#customvectorizer)
+- [GCP VertexAI](https://docs.redisvl.com/en/stable/api/vectorizer.html#vertexaivectorizer)
 - [HuggingFace](https://docs.redisvl.com/en/stable/api/vectorizer.html#hftextvectorizer)
-- [Mistral](https://docs.redisvl.com/en/stable/api/vectorizer/html#mistralaitextvectorizer)
+- [Mistral](https://docs.redisvl.com/en/stable/api/vectorizer.html#mistralaitextvectorizer)
 - [OpenAI](https://docs.redisvl.com/en/stable/api/vectorizer.html#openaitextvectorizer)
-- [VoyageAI](https://docs.redisvl.com/en/stable/api/vectorizer/html#voyageaitextvectorizer)
+- [VoyageAI](https://docs.redisvl.com/en/stable/api/vectorizer.html#voyageaivectorizer)
 
 </details>
 
@@ -568,7 +575,7 @@ uvx --from redisvl[mcp] rvl mcp --config /path/to/mcp.yaml --transport sse --hos
 
 Use `--read-only` to expose search without upsert.
 
-> Read more about [using the CLI](https://docs.redisvl.com/en/latest/overview/cli.html) and [running RedisVL MCP](https://docs.redisvl.com/en/latest/user_guide/how_to_guides/mcp.html).
+> Read more about [using the CLI](https://docs.redisvl.com/en/latest/user_guide/cli.html) and [running RedisVL MCP](https://docs.redisvl.com/en/latest/user_guide/how_to_guides/mcp.html).
 
 ### MCP Server
 
