@@ -18,8 +18,8 @@ _VERTEXAI_DEPRECATION = (
     "dims -> gemini-embedding-001, 3072 dims), so vectors are not interchangeable; "
     "reindex when you switch. This class uses Google's Vertex AI model-garden SDK, "
     "which is deprecated with a scheduled removal (it still works today but is on a "
-    "clock). Multimodal (image/video) migration is tracked in "
-    "https://github.com/redis/redis-vl-python/issues/620."
+    "clock). For image and video embeddings, use GoogleGenAIVectorizer with "
+    "model='gemini-embedding-2'."
 )
 
 

@@ -159,6 +159,8 @@ class GoogleGenAIVectorizer(BaseVectorizer):
       ``Part.from_uri(...)`` for a ``gs://`` file on Vertex AI).
 
     Text-only models raise ``TypeError`` for these inputs before any API call.
+    On Vertex AI, ``gemini-embedding-2`` is served from the ``global``, ``us``
+    and ``eu`` locations, and each input is sent in its own request.
     Google's per-request limits apply (for example one video of up to 120
     seconds); there is no client-side chunking.
 
