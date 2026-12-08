@@ -75,6 +75,9 @@ def test_tag_filter_varied(operation, tags, expected):
     assert str(tf) == expected
 
 
+NO_MATCH = "(@tag_field:{redisvl_no_match} -@tag_field:{redisvl_no_match})"
+
+
 @pytest.mark.parametrize(
     "pattern,expected",
     [
@@ -88,9 +91,10 @@ def test_tag_filter_varied(operation, tags, expected):
         ("hello w*", "@tag_field:{hello\\ w*}"),
         # Multiple wildcards in same pattern
         ("*test*", "@tag_field:{*test*}"),
-        # Empty pattern returns wildcard match-all
-        ("", "*"),
-        ([], "*"),
+        # `None` is no constraint; an empty collection selects no tag, so it
+        # matches nothing; `""` is the empty tag RediSearch stores.
+        ("", '@tag_field:{""}'),
+        ([], NO_MATCH),
         (None, "*"),
         # Pattern with special characters
         ("cat$*", "@tag_field:{cat\\$*}"),
@@ -180,22 +184,36 @@ def test_tag_wildcard_combined_with_exact_match():
     "operation, value, expected",
     [
         ("__eq__", None, "*"),
-        ("__eq__", [], "*"),
-        ("__eq__", "", "*"),
-        ("__eq__", [None], "*"),
+        ("__eq__", [], NO_MATCH),
+        ("__eq__", "", '@tag_field:{""}'),
+        ("__eq__", [""], '@tag_field:{""}'),
+        ("__eq__", ["", "tag"], '@tag_field:{""|tag}'),
+        ("__eq__", [None], NO_MATCH),
+        ("__eq__", [0], "@tag_field:{0}"),
+        ("__mod__", [], NO_MATCH),
         ("__eq__", [None, "tag"], "@tag_field:{tag}"),
-        # Tag.__str__ short-circuits to "*" before consulting OPERATOR_MAP, so
-        # one falsy row covers every falsy value on the negated operator too.
+        # Not in the empty set is every document, so `!=` an empty collection
+        # constrains nothing, while `!= ""` excludes the empty tag.
         ("__ne__", None, "*"),
+        ("__ne__", [], "*"),
+        ("__ne__", [None], "*"),
+        ("__ne__", "", '(-@tag_field:{""})'),
         ("__ne__", [None, "tag"], "(-@tag_field:{tag})"),
     ],
     ids=[
         "none",
         "empty_list",
         "empty_string",
+        "list_with_empty_string",
+        "empty_string_and_tag",
         "list_with_none",
+        "list_with_zero",
+        "like_empty_list",
         "list_with_none_and_tag",
         "ne_none",
+        "ne_empty_list",
+        "ne_list_with_none",
+        "ne_empty_string",
         "ne_list_with_none_and_tag",
     ],
 )
@@ -305,45 +323,44 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
     [
         ("__eq__", "text", '@text_field:("text")'),
         ("__ne__", "text", '(-@text_field:"text")'),
-        ("__eq__", "", "*"),
-        ("__ne__", "", "*"),
         ("__eq__", None, "*"),
         ("__ne__", None, "*"),
         ("__mod__", "text", "@text_field:(text)"),
         ("__mod__", "tex*", "@text_field:(tex*)"),
         ("__mod__", "%text%", "@text_field:(%text%)"),
-        ("__mod__", "", "*"),
         ("__mod__", None, "*"),
-        # The quote is the only character that can terminate a quoted value, so
-        # it goes and everything it carried stays inside the phrase.
+        # The quote and every other separator become spaces, so nothing the
+        # value carried can act as query syntax.
         (
             "__eq__",
             'hello") | (@secret:{leaked} @v:"nothing',
-            '@text_field:("hello ) | (@secret:{leaked} @v: nothing")',
+            '@text_field:("hello       secret  leaked   v  nothing")',
         ),
         (
             "__ne__",
             'hello") | (@secret:{leaked} @v:"nothing',
-            '(-@text_field:"hello ) | (@secret:{leaked} @v: nothing")',
+            '(-@text_field:"hello       secret  leaked   v  nothing")',
         ),
-        # A value that neutralizes down to whitespace still renders as a phrase
-        # rather than collapsing to `*`. An empty phrase matches no document, so
-        # `==` fails closed; collapsing would invert that to matching every one,
-        # and `format_expression` drops a `*` operand, so it would also delete
-        # this clause from a surrounding AND.
-        ("__eq__", '"', '@text_field:(" ")'),
-        ("__ne__", '""', '(-@text_field:"  ")'),
-        ("__eq__", "   ", '@text_field:("   ")'),
-        # Everything else survives untouched, the backslash included: escaping is
-        # symmetric, so a document written with one indexes the joined term and
-        # only an equally escaped query finds it. Replacing any of these would ask
-        # for a term no document stored -- a silent zero-hit failure. These rows
-        # fail if a single extra character joins the pattern.
-        ("__eq__", "trailing\\", '@text_field:("trailing\\")'),
+        # Each character goes the way the indexer took it. A backslash is
+        # dropped before a letter or the end and kept before an escapable
+        # separator or another backslash; it never escapes a quote, and never
+        # sits right before the closing one.
+        ("__eq__", "trailing\\", '@text_field:("trailing")'),
+        ("__ne__", "C:\\Users\\bob", '(-@text_field:"C Usersbob")'),
+        ("__eq__", "foo\\-bar", '@text_field:("foo\\-bar")'),
+        ("__eq__", "\\-", '@text_field:("\\-")'),
+        ("__eq__", 'say \\"hi', '@text_field:("say  hi")'),
+        ("__eq__", "back\\\\", '@text_field:("back\\\\ ")'),
+        # Control characters go, escaped or not, and so does an escaped tab.
+        ("__eq__", "a\nb\\\x01c\\\td\x7f", '@text_field:("abcd")'),
+        # A bare separator, the tab included, becomes a space: the indexer split
+        # terms there, and DIALECT 1 reads many of them as query syntax. A bare
+        # `_` is escaped, as DIALECT 1 would drop it. Letters, digits and escape
+        # pairs survive, so this asks for the stored terms.
         (
             "__eq__",
-            "e-mail, 50% off (C++) @ user@x.com O'Brien 3.5",
-            '@text_field:("e-mail, 50% off (C++) @ user@x.com O\'Brien 3.5")',
+            "e-mail, 50% off (C++) @ user@x.com O'Brien 3.5\t$1 \\$2 a_b",
+            '@text_field:("e mail  50  off  C      user x com O Brien 3 5  1 \\$2 a\\_b")',
         ),
         # `%` is the raw pattern operator by design, so its value is untouched.
         (
@@ -355,28 +372,49 @@ def test_numeric_refuses_an_unrenderable_value(call, expected_error):
     ids=[
         "eq",
         "ne",
-        "eq-empty",
-        "ne-empty",
         "eq-none",
         "ne-none",
         "like",
         "like_wildcard",
         "like_full",
-        "like_empty",
         "like_none",
-        "eq_quote_neutralized",
-        "ne_quote_neutralized",
-        "eq_quotes_only",
-        "ne_quotes_only",
-        "eq_whitespace_only",
-        "eq_backslash_untouched",
-        "eq_punctuation_preserved",
+        "eq_separators_spaced",
+        "ne_separators_spaced",
+        "eq_backslash_dropped_at_end",
+        "ne_backslash_dropped_before_letter",
+        "eq_backslash_kept_before_separator",
+        "eq_kept_pair_alone_is_a_term",
+        "eq_escaped_quote_split",
+        "eq_trailing_backslash_padded",
+        "eq_control_characters_dropped",
+        "eq_punctuation_spaced",
         "like_raw_by_design",
     ],
 )
 def test_text_filter(operation, value, expected):
     txt_f = getattr(Text("text_field"), operation)(value)
     assert str(txt_f) == expected
+
+
+@pytest.mark.parametrize("value", ['""', "   ", "\\", "$ -", "\t\x01"])
+def test_text_phrase_value_without_a_term_is_refused(value):
+    # Rendered, each would ask for no term, so `!=` would match every document.
+    field = Text("text_field")
+    with pytest.raises(ValueError, match="no searchable term"):
+        field != value
+
+    # Refused before it is stored, so the field still renders.
+    assert str(field) == "*"
+
+
+@pytest.mark.parametrize("operation", ["__eq__", "__ne__"])
+@pytest.mark.parametrize("value", ["hello\x00world", "hello\\\x00world"])
+def test_text_phrase_value_with_a_nul_is_refused(operation, value):
+    # The indexer stops reading a document's text at a NUL, so dropping it
+    # would match an unrelated `helloworld` with `==`, and keep the document
+    # holding this value with `!=`.
+    with pytest.raises(ValueError, match="NUL"):
+        getattr(Text("text_field"), operation)(value)
 
 
 def test_text_subclass_inherits_containment_for_a_new_quoted_operator():
@@ -399,7 +437,7 @@ def test_text_subclass_inherits_containment_for_a_new_quoted_operator():
 
     rendered = str(Phrase("t").within('a") | (@secret:{leaked}'))
 
-    assert rendered == '@t:("a ) | (@secret:{leaked}")=>{$slop: 2}'
+    assert rendered == '@t:("a       secret  leaked ")=>{$slop: 2}'
 
 
 @pytest.mark.parametrize(
@@ -620,14 +658,48 @@ def test_filters_combination():
     combined = tf1 | tf2
     assert str(combined) == "(@tag_field:{tag1|tag2} | @tag_field:{tag3})"
 
+    # An empty collection is a clause that matches nothing, so it stays in an
+    # AND, where it narrows to nothing. Eliding it from the AND, as `*` is,
+    # would widen the query. A union with nothing is the other operand, so it
+    # is dropped from an OR, which also keeps `x | []` valid at DIALECT 1.
     tf1 = Tag("tag_field") == []
-    assert str(tf1) == "*"
-    assert str(tf1 & tf2) == str(tf2)
+    assert str(tf1) == NO_MATCH
+    assert str(tf1 & tf2) == f"({NO_MATCH} @tag_field:{{tag3}})"
+    assert str(tf2 & tf1) == f"(@tag_field:{{tag3}} {NO_MATCH})"
     assert str(tf1 | tf2) == str(tf2)
+    assert str(tf2 | tf1) == str(tf2)
+    assert str(tf1 | tf1) == NO_MATCH
+    # Only the bare clause is dropped; an AND that holds it is kept.
+    assert NO_MATCH in str((tf2 & tf1) | (Tag("other") == "x"))
+    # An AND of two empty lists is itself the clause, so an OR drops it too.
+    assert str(tf1 & (Tag("tag_field") == [])) == NO_MATCH
+    assert str(tf2 | (tf1 & (Tag("tag_field") == []))) == str(tf2)
+    # A contradiction needs the same field on both sides; otherwise it can
+    # match documents and must stay in the OR.
+    lookalike = FilterExpression("(@a:{redisvl_no_match} -@b:{redisvl_no_match})")
+    assert str(lookalike | tf2) == f"({lookalike} | {tf2})"
 
-    # test combining filters with None values and empty strings
+    # Nesting does not lose it.
+    other = Tag("other") == "x"
+    assert NO_MATCH in str((tf2 & other) & tf1)
+    assert NO_MATCH in str((tf2 | other) & tf1)
+
+    # `None` is no constraint and is elided from either operator, so beside a
+    # match-nothing filter it leaves that filter, in either order.
+    assert str(tf1 & (Tag("tag_field") == None)) == NO_MATCH
+    assert str((Tag("tag_field") == None) & tf1) == NO_MATCH
+    assert str(tf1 | (Tag("tag_field") == None)) == NO_MATCH
+    assert str((Tag("tag_field") == None) | tf1) == NO_MATCH
+
+    # `!=` an empty collection excludes nothing, so it is elided like `None`.
+    assert str((Tag("tag_field") != []) & tf2) == str(tf2)
+
+    # `""` is a tag of its own and is kept inside an AND.
+    assert str((Tag("tag_field") == "") & tf2) == '(@tag_field:{""} @tag_field:{tag3})'
+
+    # test combining filters with None values
     tf1 = Tag("tag_field") == None
-    tf2 = Tag("tag_field") == ""
+    tf2 = Tag("tag_field") == None
     assert str(tf1 & tf2) == "*"
 
     tf1 = Tag("tag_field") == None
@@ -642,7 +714,7 @@ def test_filters_combination():
     tf2 = Tag("tag_field") != None
     assert str(tf1 & tf2) == "*"
 
-    tf1 = Tag("tag_field") == ""
+    tf1 = Tag("tag_field") == None
     tf2 = Tag("tag_field") == "tag"
     tf3 = Tag("tag_field") == ["tag1", "tag2"]
     assert str(tf1 & tf2 & tf3) == str(tf2 & tf3)
@@ -1106,8 +1178,12 @@ def test_render_filter_with_filter_expression_inputs():
     """
     assert render_filter(Tag("category") == "tech") == "@category:{tech}"
 
-    # An empty filter renders as "*", which means "no filtering".
-    assert render_filter(Tag("category") == []) is None
+    # `None` renders as "*", which means "no filtering"; an empty collection
+    # is a filter that matches nothing, and is kept.
+    assert render_filter(Tag("category") == None) is None
+    assert render_filter(Tag("category") == []) == (
+        "(@category:{redisvl_no_match} -@category:{redisvl_no_match})"
+    )
 
     field = Tag("category")
     before = str(field)
@@ -1144,10 +1220,25 @@ def test_intersect_with_filter(filter_expression, expected):
         # The reason this helper exists rather than a bare `str(expr) != "*"` at
         # each call site: an un-initialized FilterExpression raises on render.
         pytest.param(FilterExpression(), True, id="uninitialized-raises"),
-        pytest.param(Tag("t") == "", True, id="empty-tag-renders-wildcard"),
+        pytest.param(Tag("t") == None, True, id="none-tag-renders-wildcard"),
+        pytest.param(Tag("t") == [], False, id="empty-list-is-not-match-all"),
         pytest.param(Tag("t") == "acme", False, id="tag-equality"),
         pytest.param("@t:{acme}", False, id="rendered-string"),
     ],
 )
 def test_is_match_all_filter(filter_expression, expected):
     assert is_match_all_filter(filter_expression) is expected
+
+
+@pytest.mark.parametrize("operation", ["__eq__", "__ne__", "__mod__"])
+def test_text_refuses_an_empty_string(operation):
+    # `@f:("")` beside another clause is read against that clause's field and
+    # rejected by the server, so an empty string would give a filter whose
+    # meaning depends on operand order. `None` is how to ask for no constraint.
+    with pytest.raises(ValueError, match="non-empty"):
+        getattr(Text("text_field"), operation)("")
+
+
+def test_text_still_refuses_a_collection():
+    with pytest.raises(TypeError, match="must be of type"):
+        Text("t") == []
