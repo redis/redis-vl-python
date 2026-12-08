@@ -1012,3 +1012,101 @@ async def test_google_genai_gemini_embedding_2_aembed_many_returns_one_per_input
     embeddings = await vectorizer.aembed_many(TEST_TEXTS)
     assert len(embeddings) == len(TEST_TEXTS)
     assert all(len(emb) == vectorizer.dims for emb in embeddings)
+
+
+# Google's public 3.9-second sample clip, kept tiny to bound provider cost.
+_GOOGLE_SAMPLE_VIDEO = "cloud-samples-data/video/googlework_tiny.mp4"
+
+
+def _two_small_images(tmp_path):
+    """One in-memory PIL image and one PNG file on disk, visibly different."""
+    from PIL import Image
+
+    image_path = tmp_path / "blue.png"
+    Image.new("RGB", (32, 32), "blue").save(image_path)
+    return [Image.new("RGB", (32, 32), "red"), image_path]
+
+
+def _gemini_api_key():
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        pytest.skip("GEMINI_API_KEY or GOOGLE_API_KEY is required")
+    return api_key
+
+
+def _vertex_api_config():
+    project = os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT_ID")
+    location = os.getenv("GOOGLE_CLOUD_LOCATION") or os.getenv("GCP_LOCATION")
+    if not (project and location):
+        pytest.skip(
+            "GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION (or GCP_PROJECT_ID "
+            "and GCP_LOCATION) are required, with Application Default Credentials"
+        )
+    return {"backend": "vertex", "project_id": project, "location": location}
+
+
+@pytest.mark.requires_api_keys
+def test_google_genai_gemini_embeds_images_and_video(tmp_path):
+    import urllib.request
+
+    vectorizer = GoogleGenAIVectorizer(
+        model="gemini-embedding-2", api_config={"api_key": _gemini_api_key()}
+    )
+    image_embeddings = vectorizer.embed_many(_two_small_images(tmp_path))
+    video_path = tmp_path / "clip.mp4"
+    with urllib.request.urlopen(
+        f"https://storage.googleapis.com/{_GOOGLE_SAMPLE_VIDEO}", timeout=30
+    ) as response:
+        video_path.write_bytes(response.read())
+    video_embedding = vectorizer.embed_video(str(video_path))
+
+    assert len(image_embeddings) == 2
+    assert image_embeddings[0] != image_embeddings[1]
+    for embedding in [*image_embeddings, video_embedding]:
+        assert len(embedding) == vectorizer.dims
+
+
+@pytest.mark.requires_api_keys
+async def test_google_genai_gemini_aembed_image():
+    from PIL import Image
+
+    vectorizer = GoogleGenAIVectorizer(
+        model="gemini-embedding-2", api_config={"api_key": _gemini_api_key()}
+    )
+    embedding = await vectorizer.aembed(Image.new("RGB", (32, 32), "green"))
+    assert len(embedding) == vectorizer.dims
+
+
+@pytest.mark.requires_api_keys
+def test_google_genai_vertex_embeds_images_and_video(tmp_path):
+    from google.genai import types
+
+    vectorizer = GoogleGenAIVectorizer(
+        model="gemini-embedding-2", api_config=_vertex_api_config()
+    )
+    # Two images in one embed_many call: one request per input on Vertex AI.
+    image_embeddings = vectorizer.embed_many(_two_small_images(tmp_path))
+    video_embedding = vectorizer.embed(
+        types.Part.from_uri(
+            file_uri=f"gs://{_GOOGLE_SAMPLE_VIDEO}", mime_type="video/mp4"
+        )
+    )
+
+    assert len(image_embeddings) == 2
+    assert image_embeddings[0] != image_embeddings[1]
+    for embedding in [*image_embeddings, video_embedding]:
+        assert len(embedding) == vectorizer.dims
+
+
+@pytest.mark.requires_api_keys
+async def test_google_genai_vertex_aembed_many_text_and_image():
+    from PIL import Image
+
+    vectorizer = GoogleGenAIVectorizer(
+        model="gemini-embedding-2", api_config=_vertex_api_config()
+    )
+    embeddings = await vectorizer.aembed_many(
+        [TEST_TEXT, Image.new("RGB", (32, 32), "green")]
+    )
+    assert len(embeddings) == 2
+    assert all(len(embedding) == vectorizer.dims for embedding in embeddings)
