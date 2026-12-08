@@ -1,4 +1,8 @@
+import io
+import logging
+import mimetypes
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ConfigDict, ValidationError
@@ -13,6 +17,27 @@ from redisvl.utils.vectorize.base import BaseVectorizer
 
 if TYPE_CHECKING:
     from redisvl.extensions.cache.embeddings.embeddings import EmbeddingsCache
+
+try:
+    from PIL.Image import Image
+except ImportError:
+    _PILLOW_INSTALLED = False
+else:
+    _PILLOW_INSTALLED = True
+
+logger = logging.getLogger(__name__)
+
+# Models that embed images and video. Every other model is text-only.
+_MULTIMODAL_MODEL_PREFIX = "gemini-embedding-2"
+
+# Image formats Google lists for gemini-embedding-2 that ``mimetypes`` does not
+# know on every platform.
+_EXTRA_MIME_TYPES = {
+    ".avif": "image/avif",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".webp": "image/webp",
+}
 
 # The status codes the google-genai SDK itself treats as retryable: request
 # timeout, rate limiting and server-side faults. Every other API error (a bad
@@ -123,6 +148,33 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings = await vectorizer.aembed_many(
             ["Hello, world!", "How are you?"], batch_size=2
         )
+
+    Multimodal models (``gemini-embedding-2``) also embed images and video, on
+    both backends. Each input is one modality and gets its own vector:
+
+    - a ``PIL.Image.Image`` (sent as PNG; requires ``pip install pillow``),
+    - a ``pathlib.Path`` to an image or video file (sent as the file's bytes,
+      with the MIME type guessed from the file extension),
+    - a ``google.genai.types.Part``, passed through as is (for example
+      ``Part.from_uri(...)`` for a ``gs://`` file on Vertex AI).
+
+    Text-only models raise ``TypeError`` for these inputs before any API call.
+    Google's per-request limits apply (for example one video of up to 120
+    seconds); there is no client-side chunking.
+
+    .. code-block:: python
+
+        vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2")
+
+        image_embedding = vectorizer.embed_image("path/to/your/image.png")
+        video_embedding = vectorizer.embed_video("path/to/your/video.mp4")
+
+        from pathlib import Path
+        from PIL import Image
+
+        embeddings = vectorizer.embed_many(
+            ["a photo of a cat", Image.open("cat.jpg"), Path("cat.mp4")]
+        )
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -152,6 +204,9 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             cache (Optional[EmbeddingsCache]): Optional cache for repeated inputs.
             task_type (Optional[str]): Default embedding task type (e.g.
                 'RETRIEVAL_DOCUMENT', 'RETRIEVAL_QUERY'). Overridable per call.
+                Google documents ``task_type`` as unsupported on
+                ``gemini-embedding-2``, so setting it with that model logs a
+                warning; put task instructions in the text instead.
             output_dimensionality (Optional[int]): Request shorter (Matryoshka)
                 embeddings of this width; sets ``dims`` accordingly. Fixed for the
                 vectorizer's lifetime (cannot be overridden per call). Note Google does
@@ -178,6 +233,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         # embed uses the same config (e.g. output_dimensionality) as real calls.
         self._embed_config: dict[str, Any] = {}
         if task_type is not None:
+            self._warn_if_task_type_ignored()
             self._embed_config["task_type"] = task_type
         if output_dimensionality is not None:
             self._embed_config["output_dimensionality"] = output_dimensionality
@@ -283,6 +339,78 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         """The resolved backend: 'vertex' or 'gemini'."""
         return self._backend
 
+    @property
+    def is_multimodal(self) -> bool:
+        """Whether the configured model embeds images and video."""
+        return self.model.startswith(_MULTIMODAL_MODEL_PREFIX)
+
+    def embed_image(self, image_path: str, **kwargs) -> list[float] | bytes:
+        """Embed an image (from its path on disk) using a multimodal model.
+
+        Raises:
+            TypeError: If the model is not multimodal, or the file extension is
+                not an image type.
+        """
+        path = Path(image_path)
+        self._media_mime_type(path, ("image",))
+        return self.embed(path, **kwargs)
+
+    def embed_video(self, video_path: str, **kwargs) -> list[float] | bytes:
+        """Embed a video (from its path on disk) using a multimodal model.
+
+        Raises:
+            TypeError: If the model is not multimodal, or the file extension is
+                not a video type.
+        """
+        path = Path(video_path)
+        self._media_mime_type(path, ("video",))
+        return self.embed(path, **kwargs)
+
+    @staticmethod
+    def _media_mime_type(
+        path: Path, kinds: tuple[str, ...] = ("image", "video")
+    ) -> str:
+        """Return a file's MIME type, checking it is one of ``kinds``.
+
+        Raises:
+            TypeError: If the MIME type guessed from the extension is not one
+                of ``kinds`` (for example ``image/*``).
+        """
+        mime_type = GoogleGenAIVectorizer._guess_mime_type(path)
+        if not mime_type or mime_type.split("/")[0] not in kinds:
+            raise TypeError(
+                f"Cannot embed {path.name!r} as {' or '.join(kinds)}: its MIME "
+                f"type is {mime_type or 'unknown'}."
+            )
+        return mime_type
+
+    @staticmethod
+    def _guess_mime_type(path: Path) -> str | None:
+        """Guess a file's MIME type from its extension."""
+        extra = _EXTRA_MIME_TYPES.get(path.suffix.lower())
+        return extra or mimetypes.guess_type(path.name)[0]
+
+    def _warn_if_task_type_ignored(self) -> None:
+        """Warn that ``task_type`` is documented as unsupported on this model."""
+        if self.is_multimodal:
+            logger.warning(
+                f"task_type is not supported on {self.model} according to "
+                "Google's documentation and may have no effect; put task "
+                "instructions in the text instead."
+            )
+
+    def _one_content_per_request(self) -> bool:
+        """Whether each request may carry only one content.
+
+        On Vertex AI, google-genai sends Gemini embedding models other than
+        ``gemini-embedding-001`` (for example ``gemini-embedding-2``) to the
+        ``embedContent`` endpoint, which accepts one content per request.
+        """
+        return self._backend == "vertex" and (
+            ("gemini" in self.model and self.model != "gemini-embedding-001")
+            or "maas" in self.model
+        )
+
     def _set_model_dims(self) -> int:
         """Determine embedding dimensionality via a single probe embed."""
         try:
@@ -310,6 +438,8 @@ class GoogleGenAIVectorizer(BaseVectorizer):
                 "output_dimensionality cannot be overridden per call; set it on the "
                 "GoogleGenAIVectorizer(...) constructor instead (it determines dims)."
             )
+        if "task_type" in extra:
+            self._warn_if_task_type_ignored()
         merged = {**self._embed_config, **extra}
         return self._config_cls(**merged) if merged else None
 
@@ -332,48 +462,118 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             raise ValueError("No embedding returned from the Google GenAI API.")
         return list(embedding.values)
 
-    @staticmethod
-    def _validate_many(contents: list[str]) -> None:
+    def _is_media(self, content: Any) -> bool:
+        """Whether ``content`` is an image, video or other non-text input."""
+        if isinstance(content, self._part_cls):
+            return content.text is None
+        return isinstance(content, Path) or (
+            _PILLOW_INSTALLED and isinstance(content, Image)
+        )
+
+    def _validate_item(self, content: Any) -> None:
+        """Check one input's type, and that the model can embed it.
+
+        Raises:
+            TypeError: For an unsupported type, or a media input on a text-only
+                model. Raised before any API call, and never retried.
+        """
+        if isinstance(content, str):
+            return
+        if not self._is_media(content) and not isinstance(content, self._part_cls):
+            raise TypeError(
+                "Input content must be a string, PIL.Image.Image, pathlib.Path "
+                f"or google.genai.types.Part to embed, got {type(content)}"
+            )
+        if self._is_media(content) and not self.is_multimodal:
+            raise TypeError(
+                f"Cannot embed {type(content).__name__} input with {self.model}: "
+                "image and video input needs a multimodal model such as "
+                "gemini-embedding-2."
+            )
+        if isinstance(content, Path):
+            self._media_mime_type(content)
+
+    def _validate_many(self, contents: list[Any]) -> None:
         """Validate batch input without masking the validation error."""
         if not isinstance(contents, list):
             raise TypeError(
-                f"Input contents must be a list of strings to embed, got {type(contents)}"
+                f"Input contents must be a list to embed, got {type(contents)}"
             )
-        if not all(isinstance(c, str) for c in contents):
-            raise TypeError("Input contents must be a list of strings to embed.")
+        for content in contents:
+            self._validate_item(content)
 
-    def _batch_contents(self, batch: list[str]) -> list[Any]:
+    def _to_part(self, content: Any) -> Any:
+        """Convert one validated input to a ``Part``."""
+        if isinstance(content, self._part_cls):
+            return content
+        if isinstance(content, str):
+            return self._part_cls(text=content)
+        if isinstance(content, Path):
+            return self._part_cls.from_bytes(
+                data=content.read_bytes(), mime_type=self._media_mime_type(content)
+            )
+        # A PIL image, sent as PNG like the base class's cache key for it.
+        buffer = io.BytesIO()
+        content.save(buffer, format="PNG")
+        return self._part_cls.from_bytes(data=buffer.getvalue(), mime_type="image/png")
+
+    def _batch_contents(self, batch: list[Any]) -> list[Any]:
         """Wrap each input in its own ``Content``.
 
         A plain list of strings is not guaranteed to map to one embedding per
         string: ``gemini-embedding-2`` aggregates it into a single vector.
         One ``Content`` per input yields one embedding per input on all models.
         """
-        return [self._content_cls(parts=[self._part_cls(text=text)]) for text in batch]
+        return [self._content_cls(parts=[self._to_part(item)]) for item in batch]
+
+    def _single_contents(self, content: Any) -> Any:
+        """Return the ``contents`` argument for a single input.
+
+        Strings are sent as is, as before multimodal support; any other input
+        becomes one ``Content`` holding one ``Part``.
+        """
+        self._validate_item(content)
+        if isinstance(content, str):
+            return content
+        return self._batch_contents([content])
+
+    def _request_batch_size(self, batch_size: int) -> int:
+        """Return the number of inputs to send per request."""
+        return 1 if self._one_content_per_request() else batch_size
+
+    def _serialize_for_cache(self, content: Any) -> bytes | str:
+        """Convert content to a cacheable format.
+
+        A ``Part`` holding inline bytes is keyed on its MIME type and bytes;
+        any other ``Part`` (text, or a file URI) on its JSON form.
+        """
+        if isinstance(content, self._part_cls):
+            inline = content.inline_data
+            if inline is not None and inline.data is not None:
+                return (inline.mime_type or "").encode() + b"\x00" + inline.data
+            return content.model_dump_json(exclude_none=True)
+        return super()._serialize_for_cache(content)
 
     @_retry_unless_permanent
-    def _embed(self, content: str, **kwargs) -> list[float]:
-        """Generate a vector embedding for a single string."""
-        if not isinstance(content, str):
-            raise TypeError(
-                f"Input content must be a string to embed, got {type(content)}"
-            )
+    def _embed(self, content: Any, **kwargs) -> list[float]:
+        """Generate a vector embedding for a single input."""
+        contents = self._single_contents(content)
         config = self._build_config(kwargs)
         response = self._client.models.embed_content(
-            model=self.model, contents=content, config=config
+            model=self.model, contents=contents, config=config
         )
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
     @_retry_unless_permanent
     def _embed_many(
-        self, contents: list[str], batch_size: int = 10, **kwargs
+        self, contents: list[Any], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
-        """Generate vector embeddings for a batch of strings."""
+        """Generate vector embeddings for a batch of inputs."""
         self._validate_many(contents)
         config = self._build_config(kwargs)
         embeddings: list[list[float]] = []
-        for batch in self.batchify(contents, batch_size):
+        for batch in self.batchify(contents, self._request_batch_size(batch_size)):
             response = self._client.models.embed_content(
                 model=self.model, contents=self._batch_contents(batch), config=config
             )
@@ -382,28 +582,25 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         return embeddings
 
     @_retry_unless_permanent
-    async def _aembed(self, content: str, **kwargs) -> list[float]:
-        """Asynchronously generate a vector embedding for a single string."""
-        if not isinstance(content, str):
-            raise TypeError(
-                f"Input content must be a string to embed, got {type(content)}"
-            )
+    async def _aembed(self, content: Any, **kwargs) -> list[float]:
+        """Asynchronously generate a vector embedding for a single input."""
+        contents = self._single_contents(content)
         config = self._build_config(kwargs)
         response = await self._client.aio.models.embed_content(
-            model=self.model, contents=content, config=config
+            model=self.model, contents=contents, config=config
         )
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
     @_retry_unless_permanent
     async def _aembed_many(
-        self, contents: list[str], batch_size: int = 10, **kwargs
+        self, contents: list[Any], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
-        """Asynchronously generate vector embeddings for a batch of strings."""
+        """Asynchronously generate vector embeddings for a batch of inputs."""
         self._validate_many(contents)
         config = self._build_config(kwargs)
         embeddings: list[list[float]] = []
-        for batch in self.batchify(contents, batch_size):
+        for batch in self.batchify(contents, self._request_batch_size(batch_size)):
             response = await self._client.aio.models.embed_content(
                 model=self.model, contents=self._batch_contents(batch), config=config
             )

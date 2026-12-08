@@ -1,11 +1,16 @@
 import builtins
+import io
+import json
+import logging
 import sys
 import types
+from pathlib import Path
 
 import aiohttp
 import pytest
 import requests
 from google.auth.exceptions import RefreshError, TransportError
+from PIL import Image
 from pydantic import TypeAdapter, ValidationError
 
 from redisvl.utils.vectorize.base import BaseVectorizer
@@ -62,9 +67,39 @@ class FakeEmbedContentConfig:
             setattr(self, field, kwargs.get(field))
 
 
+class FakeBlob:
+    def __init__(self, data, mime_type):
+        self.data = data
+        self.mime_type = mime_type
+
+
+class FakeFileData:
+    def __init__(self, file_uri, mime_type):
+        self.file_uri = file_uri
+        self.mime_type = mime_type
+
+
 class FakePart:
-    def __init__(self, text=None):
+    def __init__(self, text=None, inline_data=None, file_data=None):
         self.text = text
+        self.inline_data = inline_data
+        self.file_data = file_data
+
+    @classmethod
+    def from_bytes(cls, *, data, mime_type):
+        return cls(inline_data=FakeBlob(data, mime_type))
+
+    @classmethod
+    def from_uri(cls, *, file_uri, mime_type):
+        return cls(file_data=FakeFileData(file_uri, mime_type))
+
+    def model_dump_json(self, exclude_none=False):
+        fields = {"text": self.text}
+        if self.file_data is not None:
+            fields["file_data"] = vars(self.file_data)
+        return json.dumps(
+            {k: v for k, v in fields.items() if v is not None or not exclude_none}
+        )
 
 
 class FakeContent:
@@ -73,15 +108,30 @@ class FakeContent:
         self.role = role
 
 
+def _part_text(part):
+    """A text stand-in for a part, so media inputs get distinct fake vectors."""
+    if part.text is not None:
+        return part.text
+    media = part.inline_data or part.file_data
+    return f"<{media.mime_type}>"
+
+
 def _text_of(item):
     if isinstance(item, FakeContent):
-        return "".join(p.text for p in item.parts)
+        return "".join(_part_text(p) for p in item.parts)
     return item
 
 
-def _response_for(model, contents, config):
+def _response_for(model, contents, config, vertex=False):
     dim = getattr(config, "output_dimensionality", None) if config else None
     items = [contents] if isinstance(contents, str) else list(contents)
+    if vertex and model == "gemini-embedding-2" and len(items) > 1:
+        # Mirrors google-genai: on Vertex AI this model uses the embedContent
+        # endpoint, which takes one content per request.
+        raise ValueError(
+            "The embedContent API for this model only supports one content at a"
+            " time."
+        )
     if model == "gemini-embedding-2" and all(isinstance(i, str) for i in items):
         # gemini-embedding-2 aggregates a list of plain strings into a single
         # embedding; only one Content per input yields one embedding each.
@@ -101,7 +151,9 @@ class FakeModels:
         )
         if self._client.raise_exc is not None:
             raise self._client.raise_exc
-        return _response_for(model, contents, config)
+        return _response_for(
+            model, contents, config, self._client.kwargs.get("vertexai", False)
+        )
 
 
 class FakeAioModels:
@@ -114,7 +166,9 @@ class FakeAioModels:
         )
         if self._client.raise_exc is not None:
             raise self._client.raise_exc
-        return _response_for(model, contents, config)
+        return _response_for(
+            model, contents, config, self._client.kwargs.get("vertexai", False)
+        )
 
 
 class FakeAio:
@@ -350,6 +404,197 @@ async def test_aembed_many_one_embedding_per_input_on_gemini_embedding_2(
     )
     result = await vectorizer.aembed_many(["a", "bb", "ccc"], batch_size=3)
     assert result == [_vec("a", None), _vec("bb", None), _vec("ccc", None)]
+
+
+# --------------------------------------------------------------------------- #
+# Image and video input (gemini-embedding-2)                                  #
+# --------------------------------------------------------------------------- #
+
+_GEMINI = {"api_key": "k"}
+_VERTEX = {"project_id": "proj", "location": "us-central1"}
+
+
+def _png_bytes(image):
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _only_part(contents):
+    """Return the single Part of a request that must hold one Content."""
+    assert isinstance(contents, list) and len(contents) == 1
+    assert isinstance(contents[0], FakeContent)
+    assert len(contents[0].parts) == 1
+    return contents[0].parts[0]
+
+
+@pytest.mark.parametrize("api_config", [_GEMINI, _VERTEX], ids=["gemini", "vertex"])
+def test_embed_image_sends_one_content_with_png_bytes(fake_genai, api_config):
+    vectorizer = GoogleGenAIVectorizer(
+        model="gemini-embedding-2", api_config=api_config
+    )
+    image = Image.new("RGB", (4, 4), "red")
+    vectorizer.embed(image)
+    part = _only_part(FakeClient.instances[0].calls[-1]["contents"])
+    assert part.inline_data.mime_type == "image/png"
+    assert part.inline_data.data == _png_bytes(image)
+
+
+def test_embed_image_and_video_paths_send_file_bytes(fake_genai, tmp_path):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
+    image_path = tmp_path / "photo.jpg"
+    image_path.write_bytes(b"jpeg bytes")
+    video_path = tmp_path / "clip.mp4"
+    video_path.write_bytes(b"mp4 bytes")
+    client = FakeClient.instances[0]
+
+    vectorizer.embed_image(str(image_path))
+    image_part = _only_part(client.calls[-1]["contents"])
+    vectorizer.embed_video(str(video_path))
+    video_part = _only_part(client.calls[-1]["contents"])
+
+    assert (image_part.inline_data.mime_type, image_part.inline_data.data) == (
+        "image/jpeg",
+        b"jpeg bytes",
+    )
+    assert (video_part.inline_data.mime_type, video_part.inline_data.data) == (
+        "video/mp4",
+        b"mp4 bytes",
+    )
+
+
+def test_embed_part_is_passed_through(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_VERTEX)
+    part = FakePart.from_uri(file_uri="gs://bucket/clip.mp4", mime_type="video/mp4")
+    vectorizer.embed(part)
+    assert _only_part(FakeClient.instances[0].calls[-1]["contents"]) is part
+
+
+@pytest.mark.parametrize(
+    "method, kind", [("embed_image", "video"), ("embed_video", "image")]
+)
+def test_embed_media_helpers_check_file_type(fake_genai, tmp_path, method, kind):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
+    path = tmp_path / ("clip.mp4" if kind == "video" else "photo.png")
+    path.write_bytes(b"bytes")
+    with pytest.raises(TypeError, match="MIME type"):
+        getattr(vectorizer, method)(str(path))
+
+
+def test_embed_many_rejects_non_media_path_before_any_api_call(fake_genai, tmp_path):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
+    notes = tmp_path / "notes.txt"
+    notes.write_text("not media")
+    client = FakeClient.instances[0]
+    calls_after_init = len(client.calls)
+    with pytest.raises(TypeError, match="MIME type"):
+        vectorizer.embed_many(["a", "b", notes], batch_size=1)
+    assert len(client.calls) == calls_after_init
+
+
+def test_embed_many_sends_one_content_per_mixed_input(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
+    image = Image.new("RGB", (4, 4), "blue")
+    part = FakePart.from_bytes(data=b"mp4 bytes", mime_type="video/mp4")
+    result = vectorizer.embed_many(["a cat", image, part], batch_size=3)
+    assert len(result) == 3
+    contents = FakeClient.instances[0].calls[-1]["contents"]
+    assert [_text_of(c) for c in contents] == ["a cat", "<image/png>", "<video/mp4>"]
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [["a", "bb", "ccc"], ["a", Image.new("RGB", (4, 4)), "ccc"]],
+    ids=["text", "mixed"],
+)
+def test_vertex_embed_many_sends_one_request_per_input(fake_genai, contents):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_VERTEX)
+    result = vectorizer.embed_many(contents, batch_size=10)
+    assert len(result) == 3
+    requests_sent = [c["contents"] for c in FakeClient.instances[0].calls[1:]]
+    assert [len(r) for r in requests_sent] == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_vertex_aembed_many_sends_one_request_per_input(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_VERTEX)
+    image = Image.new("RGB", (4, 4))
+    result = await vectorizer.aembed_many(["a", image], batch_size=10)
+    assert result[0] == _vec("a", None)
+    assert len(result) == 2
+    requests_sent = [c["contents"] for c in FakeClient.instances[0].calls if c["async"]]
+    assert [len(r) for r in requests_sent] == [1, 1]
+
+
+def test_vertex_gemini_embedding_001_still_batches(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-001", api_config=_VERTEX)
+    vectorizer.embed_many(["a", "bb", "ccc"], batch_size=10)
+    requests_sent = [c["contents"] for c in FakeClient.instances[0].calls[1:]]
+    assert [len(r) for r in requests_sent] == [3]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        Image.new("RGB", (4, 4)),
+        Path("photo.png"),
+        FakePart.from_bytes(data=b"png", mime_type="image/png"),
+    ],
+    ids=["pil-image", "path", "media-part"],
+)
+@pytest.mark.parametrize("method", ["embed", "embed_many"])
+def test_media_on_text_only_model_raises_before_any_api_call(
+    fake_genai, content, method
+):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-001", api_config=_GEMINI)
+    client = FakeClient.instances[0]
+    calls_after_init = len(client.calls)
+    arg = content if method == "embed" else ["text", content]
+    with pytest.raises(TypeError, match="multimodal model"):
+        getattr(vectorizer, method)(arg)
+    assert len(client.calls) == calls_after_init
+
+
+def test_text_part_is_accepted_on_text_only_model(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-001", api_config=_GEMINI)
+    assert vectorizer.embed(FakePart(text="hello")) == _vec("hello", None)
+
+
+@pytest.mark.parametrize("per_call", [False, True], ids=["constructor", "per-call"])
+def test_task_type_on_gemini_embedding_2_logs_a_warning(fake_genai, caplog, per_call):
+    caplog.set_level(logging.WARNING, logger="redisvl.utils.vectorize.googlegenai")
+    if per_call:
+        vectorizer = GoogleGenAIVectorizer(
+            model="gemini-embedding-2", api_config=_GEMINI
+        )
+        assert not caplog.records
+        vectorizer.embed("hello", task_type="RETRIEVAL_QUERY")
+    else:
+        GoogleGenAIVectorizer(
+            model="gemini-embedding-2", api_config=_GEMINI, task_type="RETRIEVAL_QUERY"
+        )
+    assert "task_type is not supported on gemini-embedding-2" in caplog.text
+
+
+def test_task_type_on_gemini_embedding_001_does_not_warn(fake_genai, caplog):
+    caplog.set_level(logging.WARNING, logger="redisvl.utils.vectorize.googlegenai")
+    vectorizer = GoogleGenAIVectorizer(api_config=_GEMINI, task_type="RETRIEVAL_QUERY")
+    vectorizer.embed("hello", task_type="RETRIEVAL_DOCUMENT")
+    assert not caplog.records
+
+
+def test_cache_keys_for_parts_and_video(fake_genai, tmp_path):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
+    video_path = tmp_path / "clip.mp4"
+    video_path.write_bytes(b"mp4 bytes")
+    png = FakePart.from_bytes(data=b"same bytes", mime_type="image/png")
+    jpeg = FakePart.from_bytes(data=b"same bytes", mime_type="image/jpeg")
+    uri = FakePart.from_uri(file_uri="gs://bucket/clip.mp4", mime_type="video/mp4")
+
+    assert vectorizer._serialize_for_cache(png) == b"image/png\x00same bytes"
+    assert vectorizer._serialize_for_cache(png) != vectorizer._serialize_for_cache(jpeg)
+    assert "gs://bucket/clip.mp4" in vectorizer._serialize_for_cache(uri)
+    assert vectorizer._serialize_for_cache(video_path) == b"mp4 bytes"
 
 
 # --------------------------------------------------------------------------- #
