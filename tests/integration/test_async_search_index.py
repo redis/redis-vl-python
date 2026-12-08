@@ -349,49 +349,6 @@ async def test_search_index_load_preprocess(async_index):
         await async_index.load(data, id_field="id", preprocess=bad_preprocess)
 
 
-# decode_responses=True used to raise UnicodeDecodeError (#875); False checks
-# that the default client still gets the same record.
-@pytest.mark.asyncio
-@pytest.mark.parametrize("decode_responses", [False, True])
-async def test_search_index_fetch_hash_vector(
-    redis_url, redis_test_name, decode_responses
-):
-    # float32 0.1 packs to b"\xcd\xcc\xcc=", which is not valid UTF-8.
-    embedding = array_to_buffer([0.1, 0.1, 0.1, 0.1], "float32")
-    name = redis_test_name("fetch_hash_vector")
-    client = AsyncRedis.from_url(redis_url, decode_responses=decode_responses)
-    index = AsyncSearchIndex.from_dict(
-        {
-            "index": {"name": name, "prefix": name, "storage_type": "hash"},
-            "fields": [
-                {"name": "text", "type": "text"},
-                {
-                    "name": "embedding",
-                    "type": "vector",
-                    "attrs": {
-                        "algorithm": "flat",
-                        "dims": 4,
-                        "datatype": "float32",
-                        "distance_metric": "cosine",
-                    },
-                },
-            ],
-        },
-        redis_client=client,
-    )
-    await index.create(overwrite=True, drop=True)
-    try:
-        await index.load(
-            [{"id": "1", "text": "hello", "embedding": embedding}], id_field="id"
-        )
-        res = await index.fetch("1")
-        assert res["text"] == "hello"
-        assert res["embedding"] == embedding
-    finally:
-        await index.delete(drop=True)
-        await client.aclose()
-
-
 @pytest.mark.asyncio
 async def test_search_index_load_empty(async_index):
     await async_index.create(overwrite=True, drop=True)
@@ -587,6 +544,7 @@ async def test_batch_search(async_index):
     [
         pytest.param({}, id="default"),
         pytest.param({"protocol": 3}, id="protocol-3"),
+        pytest.param({"decode_responses": True}, id="decode-responses"),
         pytest.param(
             {"legacy_responses": False},
             id="new-response-format",
@@ -605,6 +563,7 @@ async def test_client_from_existing_search_and_clear(
     """User-provided async redis-py clients support introspection, search and clear."""
     name = redis_test_name("async_client_index")
     prefix = f"{name}:"
+    embedding = array_to_buffer([0.1, 0.1, 0.1], "float32")
     client = AsyncRedis.from_url(redis_url, **client_kwargs)
     index = AsyncSearchIndex.from_dict(
         {
@@ -637,7 +596,7 @@ async def test_client_from_existing_search_and_clear(
         await index.load(
             [
                 {"id": "1", "test": "foo", "title": "suffix trie"},
-                {"id": "2", "test": "bar", "title": "goodbye"},
+                {"id": "2", "test": "bar", "title": "goodbye", "embedding": embedding},
             ],
             id_field="id",
         )
@@ -648,6 +607,9 @@ async def test_client_from_existing_search_and_clear(
         assert reopened.schema == index.schema
         assert results[0].total == 1
         assert results[0].docs[0]["id"] == f"{prefix}1"
+        # fetch() used to raise UnicodeDecodeError here with decode_responses=True
+        # (#875). The vector is on "2" because batch_search() returns "1" (#880).
+        assert (await index.fetch("2"))["embedding"] == embedding
 
         # search(), query() and clear() read each reply as a Result too.
         assert (await index.search("@test:{foo}")).total == 1
