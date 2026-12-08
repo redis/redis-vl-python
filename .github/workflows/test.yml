@@ -37,12 +37,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      # The canary saves the PYTHON_VERSION uv cache and, when its tests pass, the
-      # HuggingFace model cache. It finishes before the matrix starts, so the
-      # matrix legs restore both and the notebooks restore the uv cache, and
-      # none of them save these themselves. (The notebooks keep a model cache
-      # of their own.) When it is skipped (fork and Dependabot PRs) they
-      # restore from the base branch instead.
+      # The canary saves the PYTHON_VERSION uv cache and, when its model warm-up
+      # passes, the HuggingFace model cache. It finishes before the matrix
+      # starts, so the matrix legs restore both and the notebooks restore the
+      # uv cache, and none of them save these themselves. (The notebooks keep a
+      # model cache of their own.) When it is skipped (fork and Dependabot PRs)
+      # they restore from the base branch instead.
       - name: Run service tests
         uses: ./.github/actions/run-service-tests
         with:
@@ -115,7 +115,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        redis-py-version: ["6.x", "7.x", "8.x"]
+        redis-py-version: ["7.x", "8.x"]
         # `redis:latest` floats, so a failure on it is not reproducible from a
         # SHA; it is advisory below. Pinned tags carry the blocking coverage.
         # The uv cache saver below matches redis-py-version 8.x and
@@ -172,8 +172,7 @@ jobs:
 
           # Must cover every redis-py-version matrix value; unhandled values fail.
           case "$REDIS_PY_VERSION" in
-            "6.x") spec="redis>=6,<7" ;;
-            "7.x") spec="redis>=7,<8" ;;
+            "7.x") spec="redis>=7.1,<8" ;;
             "8.x") spec="redis>=8.1,<9" ;;
             *)
               echo "::error title=Unhandled redis-py-version::Matrix value '${REDIS_PY_VERSION}' has no install rule -- add a case branch in .github/workflows/test.yml."
@@ -202,7 +201,16 @@ jobs:
           path: ~/.cache/uv
           key: ${{ steps.uv-cache.outputs.cache-primary-key }}
 
+      # Load every model once online, so the tests can run offline: each load
+      # otherwise makes Hub metadata requests even when the model is cached.
+      - name: Warm HuggingFace model cache
+        run: |
+          uv run python -m tests.warm_hf_cache
+
       - name: Run tests
+        env:
+          XDIST_WORKERS: 4
+          HF_HUB_OFFLINE: 1
         run: |
           # One data file per leg; the coverage job combines them. Artifact
           # names cannot contain ':', so `redis:8.4` becomes `redis-8.4`.
@@ -374,7 +382,7 @@ jobs:
         # Cluster replies differ by redis-py version (8.x defaults to RESP3),
         # so cover each major the `test` job does. The Redis image is pinned
         # in tests/cluster-compose.yml.
-        redis-py-version: ["6.x", "7.x", "8.x"]
+        redis-py-version: ["7.x", "8.x"]
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -415,8 +423,7 @@ jobs:
 
           # Keep in sync with the `test` job's install rules.
           case "$REDIS_PY_VERSION" in
-            "6.x") spec="redis>=6,<7" ;;
-            "7.x") spec="redis>=7,<8" ;;
+            "7.x") spec="redis>=7.1,<8" ;;
             "8.x") spec="redis>=8.1,<9" ;;
             *)
               echo "::error title=Unhandled redis-py-version::Matrix value '${REDIS_PY_VERSION}' has no install rule -- add a case branch in .github/workflows/test.yml."

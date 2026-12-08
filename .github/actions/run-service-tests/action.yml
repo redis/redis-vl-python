@@ -99,19 +99,29 @@ runs:
       with:
         credentials_json: ${{ env.GOOGLE_CREDENTIALS }}
 
-    - name: Run full test suite
+    # Same as the matrix legs in test.yml: load every model online, then test
+    # offline. The warm-up also caches the tokenizer that the API-gated
+    # VoyageAI tests use for token-aware batching.
+    - name: Warm HuggingFace model cache
       shell: bash
-      env:
-        PYTEST_ARGS: ${{ inputs.pytest-args }}
       run: |
-        make test-all ARGS="$PYTEST_ARGS"
+        uv run python -m tests.warm_hf_cache
 
-    # After the tests, which download the models. Only on success, because the
-    # key is static: a cache saved after an early failure would be missing
-    # models until the key is bumped.
+    # After the warm-up, which downloads every model the tests load, so a
+    # failing test doesn't cost the next run its cache. A failed warm-up skips
+    # this, so the static key never holds a partial cache.
     - name: Save HuggingFace models
       if: inputs.save-cache == 'true' && steps.hf-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v5
       with:
         path: hf_cache
         key: ${{ steps.hf-cache.outputs.cache-primary-key }}
+
+    - name: Run full test suite
+      shell: bash
+      env:
+        PYTEST_ARGS: ${{ inputs.pytest-args }}
+        XDIST_WORKERS: 4
+        HF_HUB_OFFLINE: 1
+      run: |
+        make test-all ARGS="$PYTEST_ARGS"

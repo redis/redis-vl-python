@@ -196,6 +196,9 @@ def test_vectorizer_embed_many(vectorizer):
         embeddings = vectorizer.embed_many(texts, input_type="search_document")
     elif isinstance(vectorizer, VoyageAIVectorizer):
         embeddings = vectorizer.embed_many(texts, input_type="document")
+        # A tokenizer missing from the Hub cache falls back silently to
+        # item-count batching, which would leave token batching untested.
+        assert vectorizer._token_batching_supported
     else:
         embeddings = vectorizer.embed_many(texts)
 
