@@ -28,7 +28,7 @@ runs:
     # restore steps in test.yml.
     - name: Restore HuggingFace models
       id: hf-cache
-      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: hf_cache
         key: ${{ runner.os }}-hf-cache-v2
@@ -40,14 +40,14 @@ runs:
         echo '{"token":"$HF_TOKEN"}' > ~/.huggingface/token
 
     - name: Install Python
-      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ inputs.python-version }}
 
     # Caching is done by the restore/save steps around the install instead of
     # by setup-uv, which has no restore-keys fallback. See test.yml.
     - name: Install uv
-      uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+      uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       with:
         version: ${{ inputs.uv-version }}
         enable-cache: false
@@ -58,7 +58,7 @@ runs:
     # Key format is shared with test.yml and lint.yml; keep all three in sync.
     - name: Restore uv cache
       id: uv-cache
-      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/uv
         key: uv-v1-ubuntu-24.04-${{ runner.arch }}-py${{ inputs.python-version }}-pruned-${{ hashFiles('pyproject.toml', 'uv.lock') }}
@@ -89,13 +89,13 @@ runs:
 
     - name: Save uv cache
       if: inputs.save-cache == 'true' && steps.uv-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/uv
         key: ${{ steps.uv-cache.outputs.cache-primary-key }}
 
     - name: Authenticate to Google Cloud
-      uses: google-github-actions/auth@3a3c4c57d294ef65efaaee4ff17b22fa88dd3c69 # v1.3.0
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
       with:
         credentials_json: ${{ env.GOOGLE_CREDENTIALS }}
 
@@ -112,7 +112,7 @@ runs:
     # this, so the static key never holds a partial cache.
     - name: Save HuggingFace models
       if: inputs.save-cache == 'true' && steps.hf-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: hf_cache
         key: ${{ steps.hf-cache.outputs.cache-primary-key }}
