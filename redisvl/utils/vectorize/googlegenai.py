@@ -170,7 +170,9 @@ class GoogleGenAIVectorizer(BaseVectorizer):
 
     Text-only models raise ``TypeError`` for these inputs before any API call.
     On Vertex AI, ``gemini-embedding-2`` is served from the ``global``, ``us``
-    and ``eu`` locations. With google-genai older than 3.4.0, each input is
+    and ``eu`` locations; ``us`` and ``eu`` need google-genai 1.72.0 or later,
+    because earlier releases send them to a host that rejects the request.
+    With google-genai older than 3.4.0, each input is
     sent there in its own request, because those releases accept only one
     content per request for this model on Vertex AI.
     Google's per-request limits apply (for example one video of up to 120
