@@ -373,6 +373,18 @@ def norm_l2_distance(value: float) -> float:
     return 1 / (1 + value)
 
 
+
+def denorm_l2_distance(value: float) -> float:
+    """
+    Denormalize a similarity score between 0 and 1 to an L2 distance.
+
+    Returns ``sys.float_info.max`` for a score of 0 (or below), matching the
+    largest finite float radius accepted by Redis vector range queries.
+    """
+    if value <= 0:
+        return sys.float_info.max
+    return max(1 / value - 1, 0.0)
+    
 # Redis glob specials (https://redis.io/docs/latest/commands/keys/). ``]``, ``^``
 # and ``-`` are absent deliberately: they only bite inside a ``[...]`` class,
 # which can never open once ``[`` is escaped.
