@@ -575,13 +575,17 @@ class GoogleGenAIVectorizer(BaseVectorizer):
     def _serialize_for_cache(self, content: Any) -> bytes | str:
         """Convert content to a cacheable format.
 
-        A ``Part`` holding inline bytes is keyed on its MIME type and bytes;
-        any other ``Part`` (text, or a file URI) on its JSON form.
+        A ``Part`` is keyed on everything the request sends for it, such as
+        ``video_metadata`` and ``media_resolution``: its JSON form, followed
+        by its inline bytes if it holds any.
         """
         if isinstance(content, self._part_cls):
             inline = content.inline_data
             if inline is not None and inline.data is not None:
-                return (inline.mime_type or "").encode() + b"\x00" + inline.data
+                fields = content.model_dump_json(
+                    exclude={"inline_data": {"data"}}, exclude_none=True
+                )
+                return fields.encode() + b"\x00" + inline.data
             return content.model_dump_json(exclude_none=True)
         return super()._serialize_for_cache(content)
 

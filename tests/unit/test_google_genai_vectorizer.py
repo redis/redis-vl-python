@@ -1,6 +1,5 @@
 import builtins
 import io
-import json
 import logging
 import sys
 import types
@@ -10,6 +9,7 @@ import aiohttp
 import pytest
 import requests
 from google.auth.exceptions import RefreshError, TransportError
+from google.genai import types as genai_types
 from PIL import Image
 from pydantic import TypeAdapter, ValidationError
 
@@ -92,14 +92,6 @@ class FakePart:
     @classmethod
     def from_uri(cls, *, file_uri, mime_type):
         return cls(file_data=FakeFileData(file_uri, mime_type))
-
-    def model_dump_json(self, exclude_none=False):
-        fields = {"text": self.text}
-        if self.file_data is not None:
-            fields["file_data"] = vars(self.file_data)
-        return json.dumps(
-            {k: v for k, v in fields.items() if v is not None or not exclude_none}
-        )
 
 
 class FakeContent:
@@ -606,13 +598,23 @@ def test_task_type_on_gemini_embedding_001_does_not_warn(fake_genai, caplog):
 
 
 def test_cache_keys_for_parts(fake_genai):
+    # The real Part, so the key sees every field the SDK sends with it.
+    fake_genai.types.Part = Part = genai_types.Part
     vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
-    png = FakePart.from_bytes(data=b"same bytes", mime_type="image/png")
-    jpeg = FakePart.from_bytes(data=b"same bytes", mime_type="image/jpeg")
-    uri = FakePart.from_uri(file_uri="gs://bucket/clip.mp4", mime_type="video/mp4")
+    png = Part.from_bytes(data=b"same bytes", mime_type="image/png")
+    jpeg = Part.from_bytes(data=b"same bytes", mime_type="image/jpeg")
+    clip = Part.from_bytes(data=b"same bytes", mime_type="video/mp4")
+    later_clip = clip.model_copy(
+        update={
+            "video_metadata": genai_types.VideoMetadata(
+                start_offset="120s", end_offset="240s"
+            )
+        }
+    )
+    uri = Part.from_uri(file_uri="gs://bucket/clip.mp4", mime_type="video/mp4")
 
-    assert vectorizer._serialize_for_cache(png) == b"image/png\x00same bytes"
-    assert vectorizer._serialize_for_cache(png) != vectorizer._serialize_for_cache(jpeg)
+    keys = [vectorizer._serialize_for_cache(p) for p in (png, jpeg, clip, later_clip)]
+    assert len(set(keys)) == 4
     assert "gs://bucket/clip.mp4" in vectorizer._serialize_for_cache(uri)
 
 
