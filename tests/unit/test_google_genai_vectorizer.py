@@ -1,4 +1,5 @@
 import builtins
+import json
 import sys
 import types
 
@@ -400,8 +401,19 @@ def _validation_error() -> ValidationError:
         TransportError("token endpoint unreachable"),
         # google-genai 1.0.0 sends requests over `requests`, not httpx.
         requests.exceptions.ReadTimeout("timed out"),
+        # A truncated or garbled response body can parse as one of these two
+        # ValueError subclasses; a retry can get a clean body.
+        json.JSONDecodeError("Expecting value", "<html>503</html>", 0),
+        UnicodeDecodeError("utf-8", b"\xff\xfe", 0, 1, "invalid start byte"),
     ],
-    ids=["rate-limited", "retryable-refresh", "auth-transport", "requests-timeout"],
+    ids=[
+        "rate-limited",
+        "retryable-refresh",
+        "auth-transport",
+        "requests-timeout",
+        "garbled-json-body",
+        "garbled-body-encoding",
+    ],
 )
 def test_transient_error_is_retried(fake_genai, monkeypatch, error):
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
@@ -443,8 +455,15 @@ async def test_async_truncated_response_is_retried(fake_genai, monkeypatch, meth
         RefreshError("invalid_grant"),
         TypeError("bad input"),
         _validation_error(),
+        ValueError("display_name parameter is not supported in Gemini API."),
     ],
-    ids=["permission-denied", "rejected-credentials", "bad-input", "bad-config"],
+    ids=[
+        "permission-denied",
+        "rejected-credentials",
+        "bad-input",
+        "bad-config",
+        "client-side-value-error",
+    ],
 )
 def test_permanent_error_is_not_retried(fake_genai, monkeypatch, error):
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
