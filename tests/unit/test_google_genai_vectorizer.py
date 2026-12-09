@@ -447,6 +447,15 @@ def test_embed_image_sends_one_content_with_png_bytes(fake_genai):
     assert part.inline_data.data == _png_bytes(image)
 
 
+def test_cmyk_image_is_sent_and_cached_as_the_same_rgb_png(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
+    image = Image.new("CMYK", (4, 4), "red")
+    vectorizer.embed(image)
+    sent = _only_part(FakeClient.instances[0].calls[-1]["contents"]).inline_data.data
+    assert Image.open(io.BytesIO(sent)).mode == "RGB"
+    assert vectorizer._serialize_for_cache(image) == sent
+
+
 def test_embed_image_and_video_paths_send_file_bytes(fake_genai, tmp_path):
     vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
     image_path = tmp_path / "photo.jpg"

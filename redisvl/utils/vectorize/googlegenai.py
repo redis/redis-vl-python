@@ -1,4 +1,3 @@
-import io
 import logging
 import mimetypes
 import os
@@ -14,7 +13,7 @@ from tenacity import (
     wait_random_exponential,
 )
 
-from redisvl.utils.vectorize.base import BaseVectorizer
+from redisvl.utils.vectorize.base import BaseVectorizer, image_to_png
 
 if TYPE_CHECKING:
     from redisvl.extensions.cache.embeddings.embeddings import EmbeddingsCache
@@ -543,10 +542,10 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             return self._part_cls.from_bytes(
                 data=content.read_bytes(), mime_type=self._media_mime_type(content)
             )
-        # A PIL image, sent as PNG like the base class's cache key for it.
-        buffer = io.BytesIO()
-        content.save(buffer, format="PNG")
-        return self._part_cls.from_bytes(data=buffer.getvalue(), mime_type="image/png")
+        # A PIL image, sent as the same PNG bytes as the base class's cache key.
+        return self._part_cls.from_bytes(
+            data=image_to_png(content), mime_type="image/png"
+        )
 
     def _batch_contents(self, batch: list[Any]) -> list[Any]:
         """Wrap each input in its own ``Content``.
