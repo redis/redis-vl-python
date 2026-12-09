@@ -12,6 +12,9 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # A new push to a PR cancels that PR's previous run. Every other event gets a
 # group of its own (the run ID), so pushes to main, the nightly schedule and
 # manual dispatches are never cancelled.
@@ -35,7 +38,9 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # The canary saves the PYTHON_VERSION uv cache and, when its model warm-up
       # passes, the HuggingFace model cache. It finishes before the matrix
@@ -44,7 +49,7 @@ jobs:
       # model cache of their own.) When it is skipped (fork and Dependabot PRs)
       # they restore from the base branch instead.
       - name: Run service tests
-        uses: ./.github/actions/run-service-tests
+        uses: ./.github/actions/run-service-tests  # zizmor: ignore[self-repository] -- `$/` would do, but actionlint 1.7.12 rejects it
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           uv-version: ${{ env.UV_VERSION }}
@@ -83,7 +88,7 @@ jobs:
 
       - name: Upload coverage data
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-data-service
           path: .coverage.service
@@ -126,17 +131,19 @@ jobs:
             experimental: true
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # Restore-only: service-tests is the one job that saves this cache.
       - name: Restore HuggingFace models
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: hf_cache
           key: ${{ runner.os }}-hf-cache-v2
 
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -144,7 +151,7 @@ jobs:
       # (the release bot's version bump included) would start every leg cold.
       # The restore and save steps around the install do the caching instead.
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -155,7 +162,7 @@ jobs:
       # keep all three in sync.
       - name: Restore uv cache
         id: uv-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/uv
           key: uv-v1-ubuntu-24.04-${{ runner.arch }}-py${{ matrix.python-version }}-pruned-${{ hashFiles('pyproject.toml', 'uv.lock') }}
@@ -196,7 +203,7 @@ jobs:
 
       - name: Save uv cache
         if: ${{ matrix.python-version != env.PYTHON_VERSION && matrix.redis-py-version == '8.x' && matrix.redis-image == 'redis:latest' && steps.uv-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/uv
           key: ${{ steps.uv-cache.outputs.cache-primary-key }}
@@ -220,7 +227,7 @@ jobs:
 
       - name: Upload coverage data
         if: ${{ !cancelled() && env.COVERAGE_LEG != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-data-${{ env.COVERAGE_LEG }}
           path: .coverage.${{ env.COVERAGE_LEG }}
@@ -239,17 +246,19 @@ jobs:
     if: ${{ !cancelled() }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       # No cache: this job installs only the dev group, without the project,
       # so a cache would hold little.
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -262,7 +271,7 @@ jobs:
           uv sync --frozen --only-group dev --no-install-project
 
       - name: Download coverage data
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-data-*   # not coverage-html from an earlier attempt
           path: coverage-data
@@ -323,7 +332,7 @@ jobs:
 
       - name: Upload HTML report
         if: ${{ hashFiles('htmlcov/index.html') != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-html
           overwrite: true   # a re-run attempt replaces its earlier upload
@@ -335,7 +344,7 @@ jobs:
       # fail_ci_if_error: false.
       - name: Upload core coverage to Codecov
         if: ${{ steps.combine.outputs.core == 'true' }}
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage-core.xml
@@ -345,7 +354,7 @@ jobs:
 
       - name: Upload service coverage to Codecov
         if: ${{ steps.combine.outputs.service == 'true' }}
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage-service.xml
@@ -355,7 +364,7 @@ jobs:
 
       - name: Upload cluster coverage to Codecov
         if: ${{ steps.combine.outputs.cluster == 'true' }}
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage-cluster.xml
@@ -385,22 +394,24 @@ jobs:
         redis-py-version: ["7.x", "8.x"]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # Restore-only, like the uv cache below: service-tests saves both.
       - name: Restore HuggingFace models
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: hf_cache
           key: ${{ runner.os }}-hf-cache-v2
 
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -408,7 +419,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}   # sets UV_PYTHON
 
       - name: Restore uv cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/uv
           key: uv-v1-ubuntu-24.04-${{ runner.arch }}-py${{ env.PYTHON_VERSION }}-pruned-${{ hashFiles('pyproject.toml', 'uv.lock') }}
@@ -451,7 +462,7 @@ jobs:
 
       - name: Upload coverage data
         if: ${{ !cancelled() && env.COVERAGE_LEG != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-data-${{ env.COVERAGE_LEG }}
           path: .coverage.${{ env.COVERAGE_LEG }}
@@ -472,7 +483,9 @@ jobs:
       HF_HOME: ${{ github.workspace }}/hf_cache
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # Separate from the HF cache the test jobs share. service-tests saves that
       # one under a static key after its tests, so it holds only the models the
@@ -483,18 +496,18 @@ jobs:
       # removed from the list, and nbval would pass offline on them.
       - name: Restore HuggingFace models
         id: hf-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: hf_cache
           key: ${{ runner.os }}-hf-notebooks-${{ hashFiles('.github/scripts/prefetch_notebook_models.py') }}
 
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -502,7 +515,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}   # sets UV_PYTHON
 
       - name: Restore uv cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/uv
           key: uv-v1-ubuntu-24.04-${{ runner.arch }}-py${{ env.PYTHON_VERSION }}-pruned-${{ hashFiles('pyproject.toml', 'uv.lock') }}
@@ -523,7 +536,7 @@ jobs:
       # not stop the models from being cached.
       - name: Save HuggingFace models
         if: steps.hf-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: hf_cache
           key: ${{ steps.hf-cache.outputs.cache-primary-key }}
@@ -586,16 +599,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       # No cache: the docs install is small.
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
