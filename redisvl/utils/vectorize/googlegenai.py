@@ -2,6 +2,7 @@ import io
 import logging
 import mimetypes
 import os
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,11 @@ _EXTRA_MIME_TYPES = {
     ".webp": "image/webp",
 }
 
+# From this google-genai release, embed_content sends several contents for a
+# Gemini model on Vertex AI to the batchEmbedContents endpoint. Earlier
+# releases send them to embedContent, which takes one content per request.
+_VERTEX_BATCH_EMBED_SDK_VERSION = (3, 4)
+
 # The status codes the google-genai SDK itself treats as retryable: request
 # timeout, rate limiting and server-side faults. Every other API error (a bad
 # key, a missing permission, an invalid argument) fails the same way on retry.
@@ -71,6 +77,11 @@ def _is_retryable(error: BaseException) -> bool:
         # token endpoint returning 503) as temporary.
         return getattr(error, "retryable", False)
     return True
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """Return the major and minor numbers of a version string."""
+    return tuple(int(number) for number in re.findall(r"\d+", version)[:2])
 
 
 _retry_unless_permanent = retry(
@@ -160,7 +171,9 @@ class GoogleGenAIVectorizer(BaseVectorizer):
 
     Text-only models raise ``TypeError`` for these inputs before any API call.
     On Vertex AI, ``gemini-embedding-2`` is served from the ``global``, ``us``
-    and ``eu`` locations, and each input is sent in its own request.
+    and ``eu`` locations. With google-genai older than 3.4.0, each input is
+    sent there in its own request, because those releases accept only one
+    content per request for this model on Vertex AI.
     Google's per-request limits apply (for example one video of up to 120
     seconds); there is no client-side chunking.
 
@@ -262,6 +275,10 @@ class GoogleGenAIVectorizer(BaseVectorizer):
                 "Please install with `pip install redisvl[google-genai]`"
             )
 
+        self._sdk_batches_on_vertex = (
+            _release(getattr(genai, "__version__", "0"))
+            >= _VERTEX_BATCH_EMBED_SDK_VERSION
+        )
         self._config_cls = EmbedContentConfig
         self._content_cls = Content
         self._part_cls = Part
@@ -406,14 +423,20 @@ class GoogleGenAIVectorizer(BaseVectorizer):
     def _one_content_per_request(self) -> bool:
         """Whether each request may carry only one content.
 
-        On Vertex AI, google-genai sends Gemini embedding models other than
-        ``gemini-embedding-001`` (for example ``gemini-embedding-2``) to the
-        ``embedContent`` endpoint, which accepts one content per request.
+        This follows the installed google-genai. On Vertex AI, releases before
+        3.4.0 send Gemini embedding models other than ``gemini-embedding-001``
+        (for example ``gemini-embedding-2``), and MaaS models, to the
+        ``embedContent`` endpoint, which accepts one content per request. From
+        3.4.0 they send several contents for a Gemini model to
+        ``batchEmbedContents``, and only MaaS models take one at a time.
         """
-        return self._backend == "vertex" and (
-            ("gemini" in self.model and self.model != "gemini-embedding-001")
-            or "maas" in self.model
-        )
+        if self._backend != "vertex":
+            return False
+        if self._sdk_batches_on_vertex:
+            return "maas" in self.model.rsplit("/", 1)[-1]
+        return (
+            "gemini" in self.model and self.model != "gemini-embedding-001"
+        ) or "maas" in self.model
 
     def _set_model_dims(self) -> int:
         """Determine embedding dimensionality via a single probe embed."""

@@ -122,12 +122,19 @@ def _text_of(item):
     return item
 
 
-def _response_for(model, contents, config, vertex=False):
+def _one_content_per_request(model, sdk_version):
+    """Mirrors google-genai's rule for Vertex AI models that take one content
+    per request: before 3.4.0, Gemini models other than gemini-embedding-001
+    and MaaS models; from 3.4.0, MaaS models only."""
+    if sdk_version >= (3, 4):
+        return "maas" in model.rsplit("/", 1)[-1]
+    return ("gemini" in model and model != "gemini-embedding-001") or "maas" in model
+
+
+def _response_for(model, contents, config, vertex=False, sdk_version=(1, 75)):
     dim = getattr(config, "output_dimensionality", None) if config else None
     items = [contents] if isinstance(contents, str) else list(contents)
-    if vertex and model == "gemini-embedding-2" and len(items) > 1:
-        # Mirrors google-genai: on Vertex AI this model uses the embedContent
-        # endpoint, which takes one content per request.
+    if vertex and _one_content_per_request(model, sdk_version) and len(items) > 1:
         raise ValueError(
             "The embedContent API for this model only supports one content at a"
             " time."
@@ -152,7 +159,11 @@ class FakeModels:
         if self._client.raise_exc is not None:
             raise self._client.raise_exc
         return _response_for(
-            model, contents, config, self._client.kwargs.get("vertexai", False)
+            model,
+            contents,
+            config,
+            self._client.kwargs.get("vertexai", False),
+            self._client.sdk_version,
         )
 
 
@@ -167,7 +178,11 @@ class FakeAioModels:
         if self._client.raise_exc is not None:
             raise self._client.raise_exc
         return _response_for(
-            model, contents, config, self._client.kwargs.get("vertexai", False)
+            model,
+            contents,
+            config,
+            self._client.kwargs.get("vertexai", False),
+            self._client.sdk_version,
         )
 
 
@@ -193,6 +208,8 @@ class FakeClient:
         self.kwargs = kwargs
         self.calls: list = []
         self.raise_exc = self.__class__.raise_exc_on_init
+        version = sys.modules["google.genai"].__version__
+        self.sdk_version = tuple(int(n) for n in version.split(".")[:2])
         self.models = FakeModels(self)
         self.aio = FakeAio(self)
         FakeClient.instances.append(self)
@@ -217,6 +234,7 @@ def fake_genai(monkeypatch):
     errors_mod = types.ModuleType("google.genai.errors")
     errors_mod.APIError = FakeAPIError
     genai_mod.Client = FakeClient
+    genai_mod.__version__ = "1.75.0"
     genai_mod.types = types_mod
     genai_mod.errors = errors_mod
 
@@ -499,12 +517,24 @@ def test_embed_many_sends_one_content_per_mixed_input(fake_genai):
     assert [_text_of(c) for c in contents] == ["a cat", "<image/png>", "<video/mp4>"]
 
 
-def test_vertex_embed_many_sends_one_request_per_input(fake_genai):
-    vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_VERTEX)
+@pytest.mark.parametrize(
+    "sdk_version, model, request_sizes",
+    [
+        ("3.3.0", "gemini-embedding-2", [1, 1, 1]),
+        ("3.4.0", "gemini-embedding-2", [3]),
+        ("3.4.0", "multilingual-e5-small-maas", [1, 1, 1]),
+    ],
+    ids=["gemini-before-3.4", "gemini-from-3.4", "maas-from-3.4"],
+)
+def test_vertex_embed_many_request_sizes_follow_the_sdk(
+    fake_genai, sdk_version, model, request_sizes
+):
+    fake_genai.__version__ = sdk_version
+    vectorizer = GoogleGenAIVectorizer(model=model, api_config=_VERTEX)
     result = vectorizer.embed_many(["a", "bb", "ccc"], batch_size=10)
     assert len(result) == 3
     requests_sent = [c["contents"] for c in FakeClient.instances[0].calls[1:]]
-    assert [len(r) for r in requests_sent] == [1, 1, 1]
+    assert [len(r) for r in requests_sent] == request_sizes
 
 
 @pytest.mark.asyncio
