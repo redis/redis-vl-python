@@ -8,7 +8,7 @@ from tenacity.retry import retry_if_not_exception_type
 if TYPE_CHECKING:
     from redisvl.extensions.cache.embeddings.embeddings import EmbeddingsCache
 
-from redisvl.utils.vectorize.base import BaseVectorizer
+from redisvl.utils.vectorize.base import BaseVectorizer, MultimodalInput
 
 # ignore that voyageai isn't imported
 # mypy: disable-error-code="name-defined"
@@ -195,6 +195,19 @@ class VoyageAIVectorizer(BaseVectorizer):
     def is_multimodal(self) -> bool:
         """Whether a multimodal model has been configured."""
         return "multimodal" in self.model
+
+    @property
+    def supports_multimodal_input(self) -> bool:
+        return self.is_multimodal
+
+    def _voyage_inputs(self, batch: list[Any]) -> list[Any]:
+        """Keep one outer entry per item, with its parts in provider order."""
+        if self.is_multimodal:
+            return [
+                list(item.parts) if isinstance(item, MultimodalInput) else [item]
+                for item in batch
+            ]
+        return batch
 
     @property
     def is_context(self) -> bool:
@@ -398,7 +411,7 @@ class VoyageAIVectorizer(BaseVectorizer):
         """
         if not isinstance(contents, list):
             raise TypeError(
-                "Must pass in a list of str, PIL.Image.Image, or voyageai.video_utils.Video values to embed.",
+                "Must pass in a list of text, images, videos, or MultimodalInput values to embed.",
             )
         if not self.is_multimodal and contents and not isinstance(contents[0], str):
             raise TypeError("Must pass in a list of str values to embed.")
@@ -415,8 +428,8 @@ class VoyageAIVectorizer(BaseVectorizer):
         Generate a vector embedding for a single item using the VoyageAI API.
 
         Args:
-            content: Item to embed - must be one of str, PIL.Image.Image, or voyageai.video_utils.Video. Images and
-                video require a multimodal model to be configured.
+            content: Text to embed, or a Pillow image, Voyage video or
+                MultimodalInput when using a multimodal model.
             **kwargs: Additional parameters to pass to the VoyageAI API
 
         Returns:
@@ -442,8 +455,8 @@ class VoyageAIVectorizer(BaseVectorizer):
         Generate vector embeddings for a batch of items using the VoyageAI API.
 
         Args:
-            contents: List of items to embed - each item must be one of str, PIL.Image.Image, or
-                voyageai.video_utils.Video. Images and video require a multimodal model to be configured.
+            contents: Items to embed. Multimodal models also accept Pillow images,
+                Voyage videos and MultimodalInput items with ordered text and images.
             batch_size: Number of items to process in each API call
             **kwargs: Additional parameters to pass to the VoyageAI API
 
@@ -482,13 +495,7 @@ class VoyageAIVectorizer(BaseVectorizer):
                     )
                     continue
                 response = self._embed_fn(
-                    (
-                        # Multimodal wraps each item as its own single-part input
-                        # so one embedding is returned per requested content.
-                        [[item] for item in batch]
-                        if self.is_multimodal
-                        else batch
-                    ),
+                    self._voyage_inputs(batch),
                     model=self.model,
                     input_type=input_type,
                     truncation=truncation,
@@ -566,8 +573,8 @@ class VoyageAIVectorizer(BaseVectorizer):
         Asynchronously generate a vector embedding for a single item using the VoyageAI API.
 
         Args:
-            content: Item to embed - must be one of str, PIL.Image.Image, or voyageai.video_utils.Video. Images and
-                video require a multimodal model to be configured.
+            content: Text to embed, or a Pillow image, Voyage video or
+                MultimodalInput when using a multimodal model.
             **kwargs: Additional parameters to pass to the VoyageAI API
 
         Returns:
@@ -593,8 +600,8 @@ class VoyageAIVectorizer(BaseVectorizer):
         Asynchronously generate vector embeddings for a batch of items using the VoyageAI API.
 
         Args:
-            contents: List of items to embed - each item must be one of str, PIL.Image.Image, or
-                voyageai.video_utils.Video. Images and video require a multimodal model to be configured.
+            contents: Items to embed. Multimodal models also accept Pillow images,
+                Voyage videos and MultimodalInput items with ordered text and images.
             batch_size: Number of texts to process in each API call
             **kwargs: Additional parameters to pass to the VoyageAI API
 
@@ -633,13 +640,7 @@ class VoyageAIVectorizer(BaseVectorizer):
                     )
                     continue
                 response = await self._aembed_fn(
-                    (
-                        # Multimodal wraps each item as its own single-part input
-                        # so one embedding is returned per requested content.
-                        [[item] for item in batch]
-                        if self.is_multimodal
-                        else batch
-                    ),
+                    self._voyage_inputs(batch),
                     model=self.model,
                     input_type=input_type,
                     truncation=truncation,

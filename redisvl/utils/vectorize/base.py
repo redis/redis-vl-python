@@ -1,5 +1,7 @@
 import io
 import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Callable
@@ -20,6 +22,37 @@ else:
     _PILLOW_INSTALLED = True
 
 logger = logging.getLogger(__name__)
+
+
+def _png_bytes(image: "Image") -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@dataclass(frozen=True, slots=True)
+class MultimodalInput:
+    """One embedding input with ordered text and Pillow image parts.
+
+    Pass a non-empty sequence of non-empty strings and Pillow images.
+    Invalid parts raise TypeError. The tuple retains references to the images.
+    """
+
+    parts: tuple["str | Image", ...]
+
+    def __init__(self, parts: Sequence["str | Image"]):
+        if isinstance(parts, (str, bytes)) or not isinstance(parts, Sequence):
+            raise TypeError("parts must be a non-empty sequence of text or images")
+        items = tuple(parts)
+        if not items:
+            raise TypeError("parts must contain at least one text or image")
+        for part in items:
+            if isinstance(part, str) and part:
+                continue
+            if _PILLOW_INSTALLED and isinstance(part, Image):
+                continue
+            raise TypeError("Each part must be a non-empty string or a Pillow image")
+        object.__setattr__(self, "parts", items)
 
 
 class Vectorizers(Enum):
@@ -57,6 +90,30 @@ class BaseVectorizer(BaseModel):
     def type(self) -> str:
         """Return the type of vectorizer."""
         return "base"
+
+    @property
+    def supports_multimodal_input(self) -> bool:
+        """Whether this model can jointly embed ordered text and image parts."""
+        return False
+
+    def _check_multimodal_inputs(self, contents: list[Any]) -> None:
+        if (
+            not self.supports_multimodal_input
+            and isinstance(contents, (list, tuple))
+            and any(isinstance(item, MultimodalInput) for item in contents)
+        ):
+            raise TypeError(
+                f"{type(self).__name__} model {self.model!r} does not support MultimodalInput"
+            )
+
+    def _prepare_inputs(
+        self, contents: list[Any], preprocess: Callable | None
+    ) -> list[Any]:
+        self._check_multimodal_inputs(contents)
+        if preprocess is not None:
+            contents = [preprocess(item) for item in contents]
+            self._check_multimodal_inputs(contents)
+        return contents
 
     @field_validator("dtype")
     @classmethod
@@ -101,9 +158,7 @@ class BaseVectorizer(BaseModel):
         if not content:
             raise ValueError("No content provided to embed.")
 
-        # Apply preprocessing if provided
-        if preprocess is not None:
-            content = preprocess(content)
+        content = self._prepare_inputs([content], preprocess)[0]
 
         with _telemetry.embeddings(self) as call:
             # Check cache if available and not skipped
@@ -176,11 +231,7 @@ class BaseVectorizer(BaseModel):
         if not contents:
             return []
 
-        # Apply preprocessing if provided
-        if preprocess is not None:
-            processed_contents = [preprocess(item) for item in contents]
-        else:
-            processed_contents = contents
+        processed_contents = self._prepare_inputs(contents, preprocess)
 
         with _telemetry.embeddings(self) as call:
             # Get cached embeddings and identify misses
@@ -242,9 +293,7 @@ class BaseVectorizer(BaseModel):
         if not content:
             raise ValueError("No content provided to embed.")
 
-        # Apply preprocessing if provided
-        if preprocess is not None:
-            content = preprocess(content)
+        content = self._prepare_inputs([content], preprocess)[0]
 
         with _telemetry.embeddings(self) as call:
             # Check cache if available and not skipped
@@ -323,11 +372,7 @@ class BaseVectorizer(BaseModel):
         if not contents:
             return []
 
-        # Apply preprocessing if provided
-        if preprocess is not None:
-            processed_contents = [preprocess(item) for item in contents]
-        else:
-            processed_contents = contents
+        processed_contents = self._prepare_inputs(contents, preprocess)
 
         with _telemetry.embeddings(self) as call:
             # Get cached embeddings and identify misses
@@ -580,6 +625,23 @@ class BaseVectorizer(BaseModel):
 
     def _serialize_for_cache(self, content: Any) -> bytes | str:
         """Convert content to a cacheable format."""
+        if isinstance(content, MultimodalInput):
+            encoded = bytearray(b"\x00RedisVL:MultimodalInput:v1\x00")
+            for part in content.parts:
+                if isinstance(part, str):
+                    encoded.extend(b"T")
+                    payload = part.encode("utf-8")
+                else:
+                    encoded.extend(b"I")
+                    try:
+                        payload = _png_bytes(part)
+                    except OSError:
+                        # PNG cannot represent CMYK JPEGs and some other Pillow
+                        # modes. Voyage converts such images to RGB for embedding.
+                        payload = _png_bytes(part.convert("RGB"))
+                encoded.extend(len(payload).to_bytes(8, "big"))
+                encoded.extend(payload)
+            return bytes(encoded)
         if isinstance(content, str):
             return content
         elif isinstance(content, bytes):
@@ -587,9 +649,7 @@ class BaseVectorizer(BaseModel):
         elif isinstance(content, Path):
             return content.read_bytes()
         elif _PILLOW_INSTALLED and isinstance(content, Image):
-            buffer = io.BytesIO()
-            content.save(buffer, format="PNG")
-            return buffer.getvalue()
+            return _png_bytes(content)
 
         raise NotImplementedError(
             f"Content type {type(content)} is not supported for caching."

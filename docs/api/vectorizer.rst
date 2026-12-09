@@ -147,6 +147,24 @@ VoyageAIVectorizer
    :show-inheritance:
    :members:
 
+.. autoclass:: redisvl.utils.vectorize.MultimodalInput
+
+   Wrap ordered text and Pillow image parts to embed them as one item.
+   A batch can contain both wrapped inputs and ordinary items. For example:
+
+   .. code-block:: python
+
+      from PIL import Image
+      from redisvl.utils.vectorize import MultimodalInput, VoyageAIVectorizer
+
+      vectorizer = VoyageAIVectorizer(model="voyage-multimodal-3.5")
+      with Image.open("product.png") as image:
+          product = MultimodalInput(["Front view of the kettle", image])
+          vectors = vectorizer.embed_many([product, "spare filter"], input_type="document")
+
+   This batch returns two vectors. The first represents the caption and image
+   together. Part order also determines the embedding cache key.
+
 
 MistralAITextVectorizer
 ========================
