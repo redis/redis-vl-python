@@ -214,10 +214,14 @@ jobs:
         run: |
           uv run python -m tests.warm_hf_cache
 
+      - name: Pull Redis image
+        run: .github/actions/run-service-tests/pull_redis_image.sh
+
       - name: Run tests
         env:
           XDIST_WORKERS: 4
           HF_HUB_OFFLINE: 1
+          REDISVL_TEST_SKIP_PULL: "1"   # pulled by the step above
         run: |
           # One data file per leg; the coverage job combines them. Artifact
           # names cannot contain ':', so `redis:8.4` becomes `redis-8.4`.

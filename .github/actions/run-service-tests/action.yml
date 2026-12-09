@@ -117,11 +117,18 @@ runs:
         path: hf_cache
         key: ${{ steps.hf-cache.outputs.cache-primary-key }}
 
+    - name: Pull Redis image
+      shell: bash
+      # From the action's own directory: in the fork-PR workflow the
+      # workspace is the fork's checkout, which may predate the script.
+      run: '"$GITHUB_ACTION_PATH/pull_redis_image.sh"'
+
     - name: Run full test suite
       shell: bash
       env:
         PYTEST_ARGS: ${{ inputs.pytest-args }}
         XDIST_WORKERS: 4
         HF_HUB_OFFLINE: 1
+        REDISVL_TEST_SKIP_PULL: "1"   # pulled by the step above
       run: |
         make test-all ARGS="$PYTEST_ARGS"

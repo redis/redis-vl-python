@@ -27,22 +27,23 @@ def _row_to_dict(row):
     return d
 
 
-def assert_results_equal(res2, res3):
-    """Assert protocol 2 and protocol 3 results are equal, ignoring field order and execution_time/total."""
+def _rows(rows, ordered):
+    """Normalise rows, keeping Redis's order or, if unordered, a fixed one."""
+    dicts = [_row_to_dict(row) for row in rows]
+    return dicts if ordered else sorted(dicts, key=lambda d: repr(sorted(d.items())))
+
+
+def assert_results_equal(res2, res3, ordered=True):
+    """Assert protocol 2 and protocol 3 results are equal, ignoring field order
+    and execution_time/total. Pass ordered=False for queries without SORTBY,
+    for which Redis documents no row order, so two calls can list the same
+    rows differently."""
     if isinstance(res2, list) and isinstance(res3, list):
-        assert len(res2) == len(res3)
-        for r2, r3 in zip(res2, res3):
-            d2 = _row_to_dict(r2)
-            d3 = _row_to_dict(r3)
-            assert d2 == d3
+        assert _rows(res2, ordered) == _rows(res3, ordered)
     elif hasattr(res2, "rows") and hasattr(res3, "rows"):
-        assert len(res2.rows) == len(res3.rows)
-        for r2, r3 in zip(res2.rows, res3.rows):
-            assert _row_to_dict(r2) == _row_to_dict(r3)
+        assert _rows(res2.rows, ordered) == _rows(res3.rows, ordered)
     elif hasattr(res2, "results") and hasattr(res3, "results"):
-        assert len(res2.results) == len(res3.results)
-        for r2, r3 in zip(res2.results, res3.results):
-            assert _row_to_dict(r2) == _row_to_dict(r3)
+        assert _rows(res2.results, ordered) == _rows(res3.results, ordered)
     else:
         assert _row_to_dict(res2) == _row_to_dict(res3)
 
@@ -156,7 +157,7 @@ def test_aggregate_direct(indices):
 
     assert hasattr(res3, "rows")
     assert hasattr(res3, "cursor")
-    assert_results_equal(res2, res3)
+    assert_results_equal(res2, res3, ordered=False)
 
 
 @pytest.mark.asyncio
@@ -168,7 +169,7 @@ async def test_aggregate_direct_async(async_indices):
 
     assert hasattr(res3, "rows")
     assert hasattr(res3, "cursor")
-    assert_results_equal(res2, res3)
+    assert_results_equal(res2, res3, ordered=False)
 
 
 def test_aggregate_hybrid_query(indices):

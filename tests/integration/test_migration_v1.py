@@ -110,7 +110,12 @@ def test_drop_recreate_plan_apply_validate_flow(redis_url, worker_id, tmp_path):
         assert report.validation.key_sample_exists is True
         assert report.validation.indexing_failures_delta == 0
         assert not report.validation.errors
-        assert report.benchmark_summary.documents_indexed_per_second is not None
+        # A small index can be ready at the first poll, before the millisecond
+        # timer moves; the rate is then unmeasurable and reported as None.
+        rate = report.benchmark_summary.documents_indexed_per_second
+        assert (rate is not None) == bool(
+            report.timings.initial_indexing_duration_seconds
+        )
 
         live_index = SearchIndex.from_existing(index_name, redis_url=redis_url)
         assert schemas_equal(live_index.schema.to_dict(), plan.merged_target_schema)
