@@ -24,7 +24,7 @@ Something a reviewer can't read off the diff: a trade-off made on purpose, a def
 
 <!-- Required when the PR changes a vectorizer or reranker under redisvl/utils/vectorize/ or redisvl/utils/rerank/. Delete this section otherwise. You must run the live tests of each provider you changed, against its real API, before opening the PR; a PR that needs this section and lacks it, or shows only mocked tests, is closed without review. See "Changes to vectorizers and rerankers" in CONTRIBUTING.md.
 
-For each provider, give the exact command (with --run-api-tests), its final pytest summary line, the provider SDK version and the model. For a change to shared code such as base.py, also list any provider you could not run, so a maintainer runs it before merge. -->
+For each provider, give the command you ran, its final pytest summary line, the provider SDK version and the model. Leave out API keys, endpoints, project or account IDs and any environment variables you set: this PR is public. A run that selected no tests or skipped any isn't a pass. For a change to shared code such as base.py, also list any provider you could not run, so a maintainer runs it before merge. -->
 
 ## AI Assistance
 
