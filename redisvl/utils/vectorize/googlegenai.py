@@ -360,7 +360,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
     @property
     def is_multimodal(self) -> bool:
         """Whether the configured model embeds images and video."""
-        return self.model.startswith(_MULTIMODAL_MODEL_PREFIX)
+        return self.model.rsplit("/", 1)[-1].startswith(_MULTIMODAL_MODEL_PREFIX)
 
     def embed_image(self, image_path: str, **kwargs) -> list[float] | bytes:
         """Embed an image (from its path on disk) using a multimodal model.

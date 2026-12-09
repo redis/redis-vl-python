@@ -578,6 +578,13 @@ def test_media_on_text_only_model_raises_before_any_api_call(
     assert len(client.calls) == calls_after_init
 
 
+def test_model_given_as_a_resource_path_is_multimodal(fake_genai):
+    vectorizer = GoogleGenAIVectorizer(
+        model="models/gemini-embedding-2", api_config=_GEMINI
+    )
+    assert vectorizer.is_multimodal
+
+
 def test_text_part_is_accepted_on_text_only_model(fake_genai):
     vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-001", api_config=_GEMINI)
     assert vectorizer.embed(FakePart(text="hello")) == _vec("hello", None)
