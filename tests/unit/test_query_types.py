@@ -1575,3 +1575,144 @@ def test_search_results_signal_on_aggregate_and_rows():
 
     rows = _convert_and_drop_empty_rows([{"a": 1}, {}], "hybrid")
     assert rows.dropped_count == 1 and rows.complete is False
+
+
+def _vector_schema(distance_metric: str) -> IndexSchema:
+    return IndexSchema.from_dict(
+        {
+            "index": {"name": f"idx_{distance_metric.lower()}", "prefix": "doc"},
+            "fields": [
+                {
+                    "name": "user_embedding",
+                    "type": "vector",
+                    "attrs": {
+                        "dims": 3,
+                        "distance_metric": distance_metric,
+                        "algorithm": "flat",
+                        "datatype": "float32",
+                    },
+                }
+            ],
+        }
+    )
+
+
+def test_denorm_l2_distance():
+    import sys
+
+    from redisvl.utils.utils import denorm_l2_distance, norm_l2_distance
+
+    assert denorm_l2_distance(1.0) == pytest.approx(0.0)
+    assert denorm_l2_distance(0.8) == pytest.approx(0.25)
+    assert denorm_l2_distance(0.5) == pytest.approx(1.0)
+    assert denorm_l2_distance(0.0) == sys.float_info.max
+    for score in (0.1, 0.3, 0.8, 0.9, 1.0):
+        assert norm_l2_distance(denorm_l2_distance(score)) == pytest.approx(score)
+
+
+def test_prepare_query_params_metric_aware_without_mutating_query():
+    import sys
+
+    from redisvl.index.index import _prepare_query_params
+
+    l2_schema = _vector_schema("L2")
+    cosine_schema = _vector_schema("COSINE")
+    ip_schema = _vector_schema("IP")
+
+    query = VectorRangeQuery(
+        vector=sample_vector,
+        vector_field_name="user_embedding",
+        distance_threshold=0.8,
+        normalize_vector_distance=True,
+    )
+    original_threshold = query.distance_threshold
+    original_params_threshold = query.params[query.DISTANCE_THRESHOLD_PARAM]
+    assert original_threshold == pytest.approx(0.4)
+    assert original_params_threshold == pytest.approx(0.4)
+
+    # L2 schema gets L2-denormalized threshold (1 / 0.8 - 1 = 0.25)
+    l2_params = _prepare_query_params(query, l2_schema)
+    assert l2_params[query.DISTANCE_THRESHOLD_PARAM] == pytest.approx(0.25)
+
+    # Reusing the same query on COSINE still gets cosine threshold (2 - 2 * 0.8 = 0.4)
+    cosine_params = _prepare_query_params(query, cosine_schema)
+    assert cosine_params[query.DISTANCE_THRESHOLD_PARAM] == pytest.approx(0.4)
+
+    # IP has no denorm function; preserves cosine fallback without raising
+    ip_params = _prepare_query_params(query, ip_schema)
+    assert ip_params[query.DISTANCE_THRESHOLD_PARAM] == pytest.approx(0.4)
+
+    # Query object itself was never mutated
+    assert query.distance_threshold == original_threshold
+    assert query.params[query.DISTANCE_THRESHOLD_PARAM] == original_params_threshold
+
+    # Zero threshold maps to sys.float_info.max on L2 and 2.0 on COSINE
+    query.set_distance_threshold(0.0)
+    assert (
+        _prepare_query_params(query, l2_schema)[query.DISTANCE_THRESHOLD_PARAM]
+        == sys.float_info.max
+    )
+    assert _prepare_query_params(query, cosine_schema)[
+        query.DISTANCE_THRESHOLD_PARAM
+    ] == pytest.approx(2.0)
+
+
+def test_prepare_query_params_unnormalized_untouched():
+    from redisvl.index.index import _prepare_query_params
+
+    query = VectorRangeQuery(
+        vector=sample_vector,
+        vector_field_name="user_embedding",
+        distance_threshold=0.8,
+        normalize_vector_distance=False,
+    )
+    assert _prepare_query_params(query, _vector_schema("L2"))[
+        query.DISTANCE_THRESHOLD_PARAM
+    ] == pytest.approx(0.8)
+
+
+def test_search_index_query_and_batch_query_denormalize_l2_threshold():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from redisvl.index import AsyncSearchIndex, SearchIndex
+
+    l2_schema = _vector_schema("L2")
+    query = VectorRangeQuery(
+        vector=sample_vector,
+        vector_field_name="user_embedding",
+        distance_threshold=0.8,
+        normalize_vector_distance=True,
+    )
+    empty_result = Result([0], True)
+
+    sync_idx = SearchIndex(l2_schema)
+    sync_idx.search = MagicMock(return_value=empty_result)
+    sync_idx.batch_search = MagicMock(return_value=[empty_result])
+
+    sync_idx.query(query)
+    assert sync_idx.search.call_args.kwargs["query_params"][
+        query.DISTANCE_THRESHOLD_PARAM
+    ] == pytest.approx(0.25)
+
+    sync_idx.batch_query([query])
+    batch_arg = sync_idx.batch_search.call_args.args[0]
+    assert batch_arg[0][1][query.DISTANCE_THRESHOLD_PARAM] == pytest.approx(0.25)
+
+    async_idx = AsyncSearchIndex(l2_schema)
+    async_idx.search = AsyncMock(return_value=empty_result)
+    async_idx.batch_search = AsyncMock(return_value=[empty_result])
+
+    asyncio.run(async_idx.query(query))
+    assert async_idx.search.call_args.kwargs["query_params"][
+        query.DISTANCE_THRESHOLD_PARAM
+    ] == pytest.approx(0.25)
+
+    asyncio.run(async_idx.batch_query([query]))
+    async_batch_arg = async_idx.batch_search.call_args.args[0]
+    assert async_batch_arg[0][1][query.DISTANCE_THRESHOLD_PARAM] == pytest.approx(0.25)
+
+    # Confirm query object remains unmutated after sync and async executions
+    assert query.distance_threshold == pytest.approx(0.4)
+    assert query.params[query.DISTANCE_THRESHOLD_PARAM] == pytest.approx(0.4)
+    
