@@ -13,6 +13,7 @@ The approver can only rely on the brief if it's accurate, so report only what yo
 ## 1. Scope the change
 
 - Check the starting point. Read the linked issue and every maintainer comment on it, and search open PRs that touch the same files (`gh pr list --search "<path or symbol>"`). If a maintainer has ruled an approach out, or an open PR already covers the work, stop and tell the author. If the issue proposes a fix, the change should either be that fix or say in Notes why it isn't. AGENTS.md asks for this before any code is written; do it now if it was skipped.
+- If the diff changes a vectorizer or reranker under `redisvl/utils/vectorize/` or `redisvl/utils/rerank/`, check that the author can reach each changed provider's API. If they can't, stop and tell them: the PR can't be opened, because its live tests can't run. CONTRIBUTING.md ("Changes to vectorizers and rerankers") has the rule.
 - Rebase on the current tip of the branch the PR targets: `origin/main`, or the parent branch in a stack. A review of a stale branch describes code the reviewer won't see. Don't rebase when you've been asked to review a fixed commit, such as an eval's historical checkout. From here on, `<target>` means that branch and "the base" means the code it holds, so a stacked PR is compared with its parent and not with `main`.
 - Diff the work against its merge base with the base: `git diff $(git merge-base <target> HEAD)` covers commits and uncommitted changes, and `git status` shows untracked files to read as well.
 - Read each changed file in full, not just the hunks. Bugs often sit in the unchanged lines a hunk depends on.
@@ -62,7 +63,9 @@ Run a second challenge round only if the first round's fixes changed the code ma
 - Fix the kept findings that are within the PR's scope, at the root cause. A real problem outside scope goes to the author as a question, not into the diff.
 - Add the narrowest regression test that fails without the fix, or note why none applies. A test you've seen fail without the fix is strong evidence for the brief's "Beyond CI" line.
 - Re-run whatever the fixes touched: `make format`, `make check-types`, and the affected tests (`make test ARGS="tests/unit/test_x.py"`, or `pytest` on the specific file).
-- Before the PR is opened or marked ready, run `make check` on the rebased branch and see it pass. CI on a fork PR skips the service tests, so a green fork run proves less than a local one.
+- Before the PR is opened or marked ready, run `make check` on the rebased branch, with Docker running, and see it pass. A run in which the integration tests error or skip because no Redis container started isn't a pass. CI on a fork PR skips the service tests, so a green fork run proves less than a local one.
+- If the diff touches cluster behaviour, run `pytest --run-cluster-tests -m requires_cluster` and see it pass. Pull-request CI never runs those tests, so the result goes under "Beyond CI".
+- For a provider change, run the live tests of each changed provider, `pytest --run-api-tests tests/integration/test_vectorizers.py tests/integration/test_rerankers.py -k <Provider>`, and see them pass. Write the command, its summary line, the SDK version and the model into the PR's Provider Verification section. A change to shared provider code reaches every provider: run all the ones you can reach and list the rest there.
 - Commit the fixes locally. The author pushes.
 
 ## 6. List what changes for users

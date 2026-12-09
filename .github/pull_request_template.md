@@ -20,6 +20,12 @@ Something a reviewer can't read off the diff: a trade-off made on purpose, a def
 
 <!-- One or two sentences for a user deciding whether to upgrade: what changed from their point of view, and what breaks. They're copied into the release notes as they are, so don't write "this PR", don't name a version number, and don't add a line saying nothing breaks. Delete this section for refactors and for test, CI and docs changes. -->
 
+## Provider Verification
+
+<!-- Required when the PR changes a vectorizer or reranker under redisvl/utils/vectorize/ or redisvl/utils/rerank/. Delete this section otherwise. You must run the live tests of each provider you changed, against its real API, before opening the PR; a PR that needs this section and lacks it, or shows only mocked tests, is closed without review. See "Changes to vectorizers and rerankers" in CONTRIBUTING.md.
+
+For each provider, give the exact command (with --run-api-tests), its final pytest summary line, the provider SDK version and the model. For a change to shared code such as base.py, also list any provider you could not run, so a maintainer runs it before merge. -->
+
 ## AI Assistance
 
 <!-- Tick exactly one box and keep this section in every PR. "AI-assisted" means an AI tool wrote or rewrote any of the code, tests, docs or this description; single-line editor autocomplete doesn't count. See CONTRIBUTING.md. -->
