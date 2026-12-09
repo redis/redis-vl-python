@@ -277,7 +277,7 @@ Before suggesting a new feature:
 
 1. **Fork and create a branch**: Create a descriptive branch name (e.g., `fix-search-bug` or `add-vector-similarity`)
 2. **Make your changes**: Follow our coding standards and include tests
-3. **Test thoroughly**: Ensure your changes work and don't break existing functionality
+3. **Test thoroughly**: Test against the real services your change talks to, as described below, and make sure nothing else breaks
 4. **Update documentation**: Add or update documentation as needed
 5. **Submit your PR**: Include a clear description of what your changes do
 
@@ -287,6 +287,35 @@ Before suggesting a new feature:
 - We provide feedback as soon as possible
 - After feedback, we expect a response within two weeks
 - PRs may be closed if they show no activity after this period
+
+### Test against the real services
+
+A test of code that talks to an outside service shows that the code works only when it runs against that service. A mocked client shows only that the code calls the client the way the test expects. So we expect every PR to be tested against the real services it touches before it's opened.
+
+- **Redis.** Code that sends commands to Redis or reads its replies is tested against Redis 8, on each storage type (hash, JSON) its result depends on. You don't need an account or a server of your own: with Docker running, `make test` starts a throwaway Redis container through Testcontainers and runs the integration tests against it. A mocked Redis client is fine for pure logic around a call, such as argument building, but it doesn't replace an integration test of the call itself.
+- **Redis Cluster.** Pull-request CI skips the `requires_cluster` tests, so a change to cluster behaviour must be run locally with `--run-cluster-tests`, which needs Docker and a `127.0.0.1 host.docker.internal` entry in `/etc/hosts` (see the cluster note under "Running Tests" above). Add a hermetic unit test as well, so CI catches a later regression.
+- **Provider APIs.** Vectorizers and rerankers have their own rule, below, because their APIs need accounts.
+
+### Changes to vectorizers and rerankers
+
+Vectorizers and rerankers call third-party APIs, and CI can't make those calls for a PR opened from a fork. A mocked test shows that the code calls the SDK the way the test expects, not that the provider accepts the call. The only test that shows a provider change works is one run against the real provider, so we ask its author to run it.
+
+If your PR changes a provider's module under `redisvl/utils/vectorize/` or `redisvl/utils/rerank/`, you need access to that provider's API, and you must run its live tests before you open the PR. Docker must be running too, because every test session starts the Testcontainers Redis. For most providers the `-k` filter takes the name in the test ids, which is the base class name: `Cohere`, `OpenAI` (which also selects Azure OpenAI), `AzureOpenAI`, `VoyageAI`, `Bedrock`, `VertexAI`, `GoogleGenAI`, `Mistral` or `HFText`. The deprecated classes under `redisvl/utils/vectorize/text/`, such as `VoyageAITextVectorizer`, select nothing; use their base class's name.
+
+```bash
+uv run pytest --run-api-tests tests/integration/test_vectorizers.py tests/integration/test_rerankers.py -k Cohere
+```
+
+Two providers have their tests elsewhere:
+
+- **Ollama:** `REDISVL_TEST_OLLAMA=1 uv run pytest tests/integration/test_ollama_vectorizer_integration.py`, with Ollama running and the model pulled. No CI job runs these tests, so only you or a maintainer working locally can.
+- **HF cross-encoder:** `uv run pytest tests/integration/test_cross_encoder_reranker.py tests/integration/test_rerankers.py -k cross_encoder`.
+
+The run counts only if it selected the provider's tests and none of them skipped. A summary that shows only deselected tests, "no tests ran", or any skips (Azure OpenAI's tests skip without its three environment variables) isn't a pass.
+
+Put the result in the **Provider Verification** section of the PR template: the command you ran, its final summary line, the provider SDK version (`uv pip show <package>`) and the model you used. Leave out API keys, endpoints, project or account IDs, and any environment variables you set on the command line; the PR is public. A change to shared code, such as `base.py`, reaches every provider. Run the ones you can reach and list the rest in that section. A maintainer reads the change and then runs them with `test-fork-pr.yml`, as "CI for fork and Dependabot PRs" below describes, before merge.
+
+A PR that changes a provider and has no Provider Verification section, or one that shows only mocked tests, is closed without review. Mocked unit tests are welcome alongside the live run, but they don't replace it. If you've found a provider bug that you can't test yourself, open an issue with the reproduction instead, and a maintainer with access will take it from there.
 
 ### CI for fork and Dependabot PRs
 
@@ -321,7 +350,7 @@ A brief tells the reviewer:
 
 - where to start reading, and why;
 - where the change could still fail, with file and line;
-- what wasn't verified, for example cluster behaviour or provider APIs;
+- what wasn't verified, for example a backend the tests replace with a stand-in, or a provider a shared-code change couldn't reach;
 - any evidence CI doesn't show, such as a regression test confirmed to fail without the fix;
 - which commit was reviewed, by which agent and model.
 
@@ -362,11 +391,13 @@ If you are unsure about which label to use, ask in the PR and a maintainer will 
 Before submitting your PR, ensure:
 
 - [ ] Code follows our style guidelines (`make lint` passes)
-- [ ] Tests pass (`make test` passes)
+- [ ] `make test` passes locally with Docker running, so the integration tests ran against Redis
+- [ ] For a cluster change, the `--run-cluster-tests` run passes locally
 - [ ] Documentation is updated if needed
 - [ ] Commit messages are clear and descriptive
 - [ ] PR description explains what changes were made and why
 - [ ] The branch is rebased on the current `main`
+- [ ] For a vectorizer or reranker change, the Provider Verification section shows the live tests you ran
 - [ ] One box is ticked in the AI Assistance section
 - [ ] For maintainer or AI-assisted PRs, the Reviewer Brief covers the PR's head commit
 - [ ] Appropriate `auto:*` label is applied to indicate the change type

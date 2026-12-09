@@ -141,6 +141,8 @@ Most review rounds on this project are spent on things that were decided before 
 - **Find every site that has the problem,** not only the one the issue names. Grep `redisvl/` for the same expression, and plan to fix them together.
 - **Look for what already exists** before adding a helper, a stored copy of state or a new test file: a function that already does most of the job, a fixture, a test you can add a parameter to.
 - **Measure Redis and redis-py behaviour the change depends on** against a running Redis 8, on hash and JSON storage, instead of assuming it. `references/redis.md` in the pre-PR review skill lists what to measure.
+- **Test code that talks to Redis against Redis.** Run `make test` with Docker running, so the integration tests run against a Testcontainers Redis 8. A mocked Redis client doesn't stand in for an integration test of a call to Redis. For a change to cluster behaviour, also run `pytest --run-cluster-tests -m requires_cluster` locally, since pull-request CI skips those tests; the host must resolve `host.docker.internal` (see CONTRIBUTING.md). See "Test against the real services" in CONTRIBUTING.md.
+- **Provider changes need live access.** Before changing a vectorizer or reranker under `redisvl/utils/vectorize/` or `redisvl/utils/rerank/`, confirm that the user can reach that provider's API: its key is set (check with `test -n "$KEY"`, never by printing it), or for a local provider such as Ollama the server is running. If they can't, don't write the change. Tell them, and suggest an issue with the reproduction instead. A change to shared provider code such as `base.py` needs at least one reachable provider; the rest are listed for a maintainer. Once the change is written, run each provider's live tests with the commands in "Changes to vectorizers and rerankers" in CONTRIBUTING.md, check that they selected tests and skipped none, and put the result in the PR template's Provider Verification section. Mocked tests don't count.
 - **Write the fewest tests that fail without the change.** One test per behaviour, at the lowest level that reaches the changed lines. `references/tests.md` in the skill has the rules reviewers apply.
 
 ## Before you mark a PR ready
@@ -174,4 +176,4 @@ Cursor Bugbot reviews every PR, and humans may comment too. Handle each point as
 ## Honesty rules
 
 - Never claim a check in the Reviewer Brief unless you ran it and saw its output.
-- Say what you didn't check. Cluster tests don't run in pull-request CI (only nightly), and tests that need API keys don't run in CI, so name them when the change touches those paths.
+- Say what you didn't check. Cluster tests don't run in pull-request CI (only nightly), so when the change touches cluster paths, run them locally and say so under "Beyond CI". Tests that need API keys don't run in CI for fork PRs either, but a provider the change touches is never "not checked": run its live tests, as "Provider changes need live access" above says.
