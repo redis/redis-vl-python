@@ -1,3 +1,4 @@
+import json
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +46,14 @@ def _is_retryable(error: BaseException) -> bool:
         # Rejected credentials, unless google-auth marks the failure (say, a
         # token endpoint returning 503) as temporary.
         return getattr(error, "retryable", False)
+    if isinstance(error, ValueError) and not isinstance(
+        error, (json.JSONDecodeError, UnicodeDecodeError)
+    ):
+        # Raised client-side before any request (an unsupported parameter, or
+        # an argument the SDK itself rejects): retrying can never succeed. The
+        # two ValueError subclasses above can instead come from a truncated or
+        # garbled response body, which a retry can fix.
+        return False
     return True
 
 
