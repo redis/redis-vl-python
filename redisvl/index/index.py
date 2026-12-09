@@ -113,9 +113,6 @@ def _parse_batch_search_result(
     return to_search_result(search, parsed_result, query, duration)
 
 
-_HYBRID_SEARCH_ERROR_MESSAGE = "Hybrid search is not available in this version of redis-py. Please upgrade to redis-py >= 7.1.0."
-
-
 REQUIRED_MODULES_FOR_INTROSPECTION = [
     {"name": "search", "ver": 20810},
     {"name": "searchlight", "ver": 20810},
@@ -803,17 +800,6 @@ class BaseSearchIndex:
 
     def _validate_hybrid_query(self, query: Any) -> None:
         """Validate that a hybrid query can be executed."""
-        try:
-            from redis.commands.search.hybrid_result import (  # noqa: F401
-                HybridResult as _HybridResult,
-            )
-
-            from redisvl.query.hybrid import HybridQuery
-
-            del _HybridResult  # Only imported to check availability
-        except (ImportError, ModuleNotFoundError):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
-
         if not isinstance(query, HybridQuery):
             raise TypeError(f"query must be of type HybridQuery, got {type(query)}")
 
@@ -1989,7 +1975,8 @@ class SearchIndex(BaseSearchIndex):
                 document indexed in Redis.
 
         Returns:
-            Dict[str, Any]: The fetched object.
+            Optional[Dict[str, Any]]: The fetched object, or None if no
+                object exists under that id.
         """
         obj = self._storage.get(self._redis_client, [self.key(id)])
         if obj:
@@ -2185,7 +2172,7 @@ class SearchIndex(BaseSearchIndex):
             List[Dict[str, Any]]: The search results ordered by combined score unless otherwise specified.
 
         Notes:
-            Hybrid search is only available in Redis 8.4.0+, and requires redis-py >= 7.1.0.
+            Hybrid search is only available in Redis 8.4.0+.
 
         See Also:
             - `FT.HYBRID command documentation <https://redis.io/docs/latest/commands/ft.hybrid>`_
@@ -2207,9 +2194,6 @@ class SearchIndex(BaseSearchIndex):
         """
         index = self._redis_client.ft(self.schema.index.name)
         self._validate_hybrid_query(query)
-
-        if not hasattr(index, "hybrid_search"):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
 
         results = index.hybrid_search(
             query=query.query,
@@ -3355,7 +3339,7 @@ class AsyncSearchIndex(BaseSearchIndex):
             raise RedisVLError(f"Failed to load data: {str(exc)}") from exc
 
     async def fetch(self, id: str) -> dict[str, Any] | None:
-        """Asynchronously etch an object from Redis by id. The id is typically
+        """Asynchronously fetch an object from Redis by id. The id is typically
         either a unique identifier, or derived from some domain-specific
         metadata combination (like a document id or chunk id).
 
@@ -3364,7 +3348,8 @@ class AsyncSearchIndex(BaseSearchIndex):
                 document indexed in Redis.
 
         Returns:
-            Dict[str, Any]: The fetched object.
+            Optional[Dict[str, Any]]: The fetched object, or None if no
+                object exists under that id.
         """
         client = await self._get_client()
         obj = await self._storage.aget(client, [self.key(id)])
@@ -3542,7 +3527,7 @@ class AsyncSearchIndex(BaseSearchIndex):
             List[Dict[str, Any]]: The search results ordered by combined score unless otherwise specified.
 
         Notes:
-            Hybrid search is only available in Redis 8.4.0+, and requires redis-py >= 7.1.0.
+            Hybrid search is only available in Redis 8.4.0+.
 
         .. code-block:: python
 
@@ -3561,9 +3546,6 @@ class AsyncSearchIndex(BaseSearchIndex):
         client = await self._get_client()
         index = client.ft(self.schema.index.name)
         self._validate_hybrid_query(query)
-
-        if not hasattr(index, "hybrid_search"):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
 
         results = await index.hybrid_search(
             query=query.query,

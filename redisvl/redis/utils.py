@@ -32,12 +32,9 @@ from redisvl.utils.utils import lazy_import
 # Lazy import numpy
 np = lazy_import("numpy")
 
-from redisvl.schema.fields import VectorDataType
+from redis.commands.search.hybrid_result import HybridResult
 
-try:
-    from redis.commands.search.hybrid_result import HybridResult
-except ImportError:
-    HybridResult = None  # type: ignore[misc, assignment]
+from redisvl.schema.fields import VectorDataType
 
 
 def value(mapping: dict[Any, Any], key: str, default: Any = None) -> Any:
@@ -137,9 +134,6 @@ def to_hybrid_result(reply: Any, request: Any = None) -> Any:
     it is converted here. Anything else, such as the HybridResult redis-py
     builds from a RESP2 reply, is returned unchanged.
     """
-    if HybridResult is None:
-        return reply
-
     if isinstance(reply, HybridResult):
         return reply
 
@@ -410,8 +404,9 @@ def to_search_result(
     if resp3_parser is not None:
         return resp3_parser(parsed, query=query, duration=duration)
 
-    # redis-py 6.x and 7.x return the raw RESP3 map from _parse_results. Convert
-    # it to the RESP2 shape expected by their private _parse_search callback.
+    # redis-py before 8.0 has no _parse_search_resp3 and returns the raw RESP3
+    # map from _parse_results. Convert it to the RESP2 shape expected by its
+    # private _parse_search callback.
     def value(mapping: dict[Any, Any], key: str, default: Any = None) -> Any:
         return mapping.get(key, mapping.get(key.encode(), default))
 

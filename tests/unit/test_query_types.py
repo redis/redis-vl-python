@@ -1,7 +1,6 @@
 import logging
 
 import pytest
-from redis import __version__ as redis_version
 from redis.commands.search.document import Document
 from redis.commands.search.query import Query
 from redis.commands.search.result import Result
@@ -14,7 +13,6 @@ from redisvl.index.index import (
 from redisvl.query import CountQuery, FilterQuery, RangeQuery, TextQuery, VectorQuery
 from redisvl.query.filter import Tag
 from redisvl.query.query import VectorRangeQuery
-from redisvl.redis.connection import is_version_gte
 from redisvl.schema import IndexSchema
 
 # Sample data for testing
@@ -504,10 +502,7 @@ def test_text_query_word_weights():
     ],
 )
 def test_query_modifiers(query):
-    if is_version_gte(redis_version, "7.0.0"):  # Format changed in Redis 7.0+
-        expected_fields = ["test"]
-    else:
-        expected_fields = ("test",)
+    expected_fields = ["test"]
 
     query.paging(3, 5)
     assert query._offset == 3
@@ -843,6 +838,13 @@ def test_vector_range_query_error_handling():
 
     with pytest.raises(ValueError, match="epsilon must be non-negative"):
         query.set_epsilon(-0.1)
+
+    # A bool is an int, and NaN fails every comparison, so neither is a radius.
+    with pytest.raises(TypeError, match="distance_threshold must be a real number"):
+        query.set_distance_threshold(True)
+
+    with pytest.raises(ValueError, match="distance_threshold must be non-negative"):
+        query.set_distance_threshold(float("nan"))
 
     # Test invalid hybrid policy
     with pytest.raises(ValueError, match="hybrid_policy must be one of"):

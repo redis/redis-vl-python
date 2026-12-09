@@ -1,10 +1,10 @@
 import os
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, ValidationError
 from tenacity import (
     retry,
-    retry_if_not_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_random_exponential,
 )
@@ -13,6 +13,47 @@ from redisvl.utils.vectorize.base import BaseVectorizer
 
 if TYPE_CHECKING:
     from redisvl.extensions.cache.embeddings.embeddings import EmbeddingsCache
+
+# The status codes the google-genai SDK itself treats as retryable: request
+# timeout, rate limiting and server-side faults. Every other API error (a bad
+# key, a missing permission, an invalid argument) fails the same way on retry.
+_TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _is_retryable(error: BaseException) -> bool:
+    """Return whether a failed embed call is worth retrying.
+
+    Only errors known to fail the same way every time are refused. Timeouts,
+    dropped connections and anything else the SDK raises are retried, because
+    the transports beneath it (requests, httpx, aiohttp and google-auth's
+    token refresh) vary between SDK versions and raise different exception
+    types for the same transient failure.
+    """
+    # Every google-genai release depends on google-auth, and the constructor
+    # has already imported both.
+    from google.auth.exceptions import DefaultCredentialsError, RefreshError
+    from google.genai.errors import APIError
+
+    # Invalid input to embed, or an invalid per-call config option.
+    if isinstance(error, (TypeError, ValidationError)):
+        return False
+    if isinstance(error, APIError):
+        return error.code in _TRANSIENT_STATUS_CODES
+    if isinstance(error, DefaultCredentialsError):  # no credentials found
+        return False
+    if isinstance(error, RefreshError):
+        # Rejected credentials, unless google-auth marks the failure (say, a
+        # token endpoint returning 503) as temporary.
+        return getattr(error, "retryable", False)
+    return True
+
+
+_retry_unless_permanent = retry(
+    wait=wait_random_exponential(min=1, max=60),
+    stop=stop_after_attempt(6),
+    retry=retry_if_exception(_is_retryable),
+    reraise=True,
+)
 
 
 class GoogleGenAIVectorizer(BaseVectorizer):
@@ -299,12 +340,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         if not all(isinstance(c, str) for c in contents):
             raise TypeError("Input contents must be a list of strings to embed.")
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_unless_permanent
     def _embed(self, content: str, **kwargs) -> list[float]:
         """Generate a vector embedding for a single string."""
         if not isinstance(content, str):
@@ -318,12 +354,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_unless_permanent
     def _embed_many(
         self, contents: list[str], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:
@@ -339,12 +370,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
             embeddings.extend(self._values(e) for e in batch_embeddings)
         return embeddings
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_unless_permanent
     async def _aembed(self, content: str, **kwargs) -> list[float]:
         """Asynchronously generate a vector embedding for a single string."""
         if not isinstance(content, str):
@@ -358,12 +384,7 @@ class GoogleGenAIVectorizer(BaseVectorizer):
         embeddings = self._embeddings_from_response(response, 1)
         return self._values(embeddings[0])
 
-    @retry(
-        wait=wait_random_exponential(min=1, max=60),
-        stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type(TypeError),
-        reraise=True,
-    )
+    @_retry_unless_permanent
     async def _aembed_many(
         self, contents: list[str], batch_size: int = 10, **kwargs
     ) -> list[list[float]]:

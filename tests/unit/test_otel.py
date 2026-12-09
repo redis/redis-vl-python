@@ -128,8 +128,9 @@ def test_without_an_sdk_redisvl_configures_nothing_and_costs_microseconds():
     Runs in a fresh interpreter so no other test's SDK is configured. The cost
     is measured against the same calls on the API's own no-op tracer and meter,
     alternating short batches of each, so runner load slows both alike. The
-    ratio measured 1.3x on an Apple M4 Pro, idle and with every core busy;
-    the bound only catches gross regressions.
+    ratio measured 1.3x on an Apple M4 Pro, idle and with every core busy,
+    while the absolute cost reached 26-28 us on CI runners with four test
+    workers on two physical cores. The bound only catches gross regressions.
     """
     pytest.importorskip("opentelemetry")
     code = textwrap.dedent("""

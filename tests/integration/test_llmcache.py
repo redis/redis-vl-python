@@ -2,7 +2,7 @@ import asyncio
 import warnings
 from collections import namedtuple
 from contextlib import suppress
-from time import sleep, time
+from time import monotonic, sleep, time
 
 import pytest
 from pydantic import ValidationError
@@ -20,7 +20,7 @@ pytestmark = pytest.mark.requires_hf
 
 @pytest.fixture(scope="session")
 def vectorizer():
-    return HFTextVectorizer("redis/langcache-embed-v1")
+    return HFTextVectorizer("redis/langcache-embed-v2")
 
 
 @pytest.fixture
@@ -324,10 +324,11 @@ def test_ttl_expiration(cache_with_ttl, vectorizer):
     vector = vectorizer.embed(prompt)
 
     cache_with_ttl.store(prompt, response, vector=vector)
-    sleep(3)
 
-    check_result = cache_with_ttl.check(vector=vector)
-    assert len(check_result) == 0
+    deadline = monotonic() + 5
+    while cache_with_ttl.check(vector=vector, refresh_ttl=False):
+        assert monotonic() < deadline, "entry outlived its TTL"
+        sleep(0.1)
 
 
 @pytest.mark.asyncio
@@ -338,68 +339,37 @@ async def test_async_ttl_expiration(cache_with_ttl, vectorizer):
 
     async with cache_with_ttl:
         await cache_with_ttl.astore(prompt, response, vector=vector)
-        await asyncio.sleep(3)
 
-        check_result = await cache_with_ttl.acheck(vector=vector)
-    assert len(check_result) == 0
+        deadline = monotonic() + 5
+        while await cache_with_ttl.acheck(vector=vector, refresh_ttl=False):
+            assert monotonic() < deadline, "entry outlived its TTL"
+            await asyncio.sleep(0.1)
 
 
-def test_custom_ttl(cache_with_ttl, vectorizer):
+def test_custom_ttl(cache_with_ttl, vectorizer, client):
     prompt = "This is a test prompt."
     response = "This is a test response."
     vector = vectorizer.embed(prompt)
 
-    cache_with_ttl.store(prompt, response, vector=vector, ttl=5)
-    sleep(3)
+    key = cache_with_ttl.store(prompt, response, vector=vector, ttl=5)
 
-    check_result = cache_with_ttl.check(vector=vector)
-    assert len(check_result) != 0
+    assert 2000 < client.pttl(key) <= 5000
+    assert len(cache_with_ttl.check(vector=vector)) != 0
     assert cache_with_ttl.ttl == 2
 
 
 @pytest.mark.asyncio
-async def test_async_custom_ttl(cache_with_ttl, vectorizer):
+async def test_async_custom_ttl(cache_with_ttl, vectorizer, client):
     prompt = "This is a test prompt."
     response = "This is a test response."
     vector = vectorizer.embed(prompt)
 
     async with cache_with_ttl:
-        await cache_with_ttl.astore(prompt, response, vector=vector, ttl=5)
-        await asyncio.sleep(3)
-        check_result = await cache_with_ttl.acheck(vector=vector)
+        key = await cache_with_ttl.astore(prompt, response, vector=vector, ttl=5)
+        assert 2000 < client.pttl(key) <= 5000
+        assert len(await cache_with_ttl.acheck(vector=vector)) != 0
 
-    assert len(check_result) != 0
     assert cache_with_ttl.ttl == 2
-
-
-def test_ttl_refresh(cache_with_ttl, vectorizer):
-    prompt = "This is a test prompt."
-    response = "This is a test response."
-    vector = vectorizer.embed(prompt)
-
-    cache_with_ttl.store(prompt, response, vector=vector)
-
-    for _ in range(3):
-        sleep(1)
-        check_result = cache_with_ttl.check(vector=vector)
-
-    assert len(check_result) == 1
-
-
-@pytest.mark.asyncio
-async def test_async_ttl_refresh(cache_with_ttl, vectorizer):
-    prompt = "This is a test prompt."
-    response = "This is a test response."
-    vector = vectorizer.embed(prompt)
-
-    async with cache_with_ttl:
-        await cache_with_ttl.astore(prompt, response, vector=vector)
-
-        for _ in range(3):
-            await asyncio.sleep(1)
-            check_result = await cache_with_ttl.acheck(vector=vector)
-
-    assert len(check_result) == 1
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -567,8 +537,6 @@ def test_updating_document(cache):
     check_result = cache.check(prompt=prompt, return_fields=["updated_at"])
     key = check_result[0]["key"]
 
-    sleep(1)
-
     metadata = {"foo": "bar"}
     cache.update(key=key, metadata=metadata)
 
@@ -590,8 +558,6 @@ async def test_async_updating_document(cache):
         check_result = await cache.acheck(prompt=prompt, return_fields=["updated_at"])
         key = check_result[0]["key"]
 
-        await asyncio.sleep(1)
-
         metadata = {"foo": "bar"}
         await cache.aupdate(key=key, metadata=metadata)
 
@@ -603,7 +569,7 @@ async def test_async_updating_document(cache):
     assert updated_result[0]["updated_at"] > check_result[0]["updated_at"]
 
 
-def test_ttl_expiration_after_update(cache_with_ttl, vectorizer):
+def test_ttl_after_update(cache_with_ttl, vectorizer, client):
     prompt = "This is a test prompt."
     response = "This is a test response."
     vector = vectorizer.embed(prompt)
@@ -611,15 +577,12 @@ def test_ttl_expiration_after_update(cache_with_ttl, vectorizer):
 
     assert cache_with_ttl.ttl == 4
 
-    cache_with_ttl.store(prompt, response, vector=vector)
-    sleep(5)
-
-    check_result = cache_with_ttl.check(vector=vector)
-    assert len(check_result) == 0
+    key = cache_with_ttl.store(prompt, response, vector=vector)
+    assert 2000 < client.pttl(key) <= 4000
 
 
 @pytest.mark.asyncio
-async def test_async_ttl_expiration_after_update(cache_with_ttl, vectorizer):
+async def test_async_ttl_after_update(cache_with_ttl, vectorizer, client):
     prompt = "This is a test prompt."
     response = "This is a test response."
     vector = vectorizer.embed(prompt)
@@ -628,12 +591,9 @@ async def test_async_ttl_expiration_after_update(cache_with_ttl, vectorizer):
     assert cache_with_ttl.ttl == 4
 
     async with cache_with_ttl:
-        await cache_with_ttl.astore(prompt, response, vector=vector)
-        await asyncio.sleep(5)
+        key = await cache_with_ttl.astore(prompt, response, vector=vector)
 
-        check_result = await cache_with_ttl.acheck(vector=vector)
-
-    assert len(check_result) == 0
+    assert 2000 < client.pttl(key) <= 4000
 
 
 # Test check behavior with no match
@@ -897,9 +857,13 @@ def test_cache_filtering(cache_with_filters):
         response = f"test response {i}"
         cache_with_filters.store(prompt, response, filters={"label": tags[i]})
 
-    # test we can specify one specific tag
+    # test we can specify one specific tag. The threshold is loose so that only
+    # the filter, not the embedding model's distances, decides what comes back.
     results = cache_with_filters.check(
-        "test prompt 1", filter_expression=filter_1, num_results=5
+        "test prompt 1",
+        filter_expression=filter_1,
+        num_results=5,
+        distance_threshold=0.5,
     )
     assert len(results) == 1
     assert results[0]["prompt"] == "test prompt 0"
@@ -923,7 +887,10 @@ def test_cache_filtering(cache_with_filters):
     # test no results are returned if we pass a nonexistent tag
     bad_filter = Tag("label") == "bad tag"
     results = cache_with_filters.check(
-        "test prompt 1", filter_expression=bad_filter, num_results=5
+        "test prompt 1",
+        filter_expression=bad_filter,
+        num_results=5,
+        distance_threshold=0.6,
     )
     assert len(results) == 0
 

@@ -1,8 +1,6 @@
 import pytest
 import redis
-from packaging.version import Version
 from redis import Redis
-from redis import __version__ as redis_version
 from redis.asyncio import Redis as AsyncRedis
 from redis.commands.search.aggregation import AggregateRequest, Cursor
 
@@ -17,8 +15,6 @@ from tests.conftest import (
     skip_if_redis_version_below,
     skip_if_redis_version_below_async,
 )
-
-REDIS_HYBRID_AVAILABLE = Version(redis_version) >= Version("7.1.0")
 
 
 def _row_to_dict(row):
@@ -276,7 +272,6 @@ async def test_iter_keys_by_filter_cursor_async(async_indices):
     assert set(flat_keys2) == set(flat_keys3)
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason="Requires redis-py >= 7.1.0")
 def test_hybrid_search_query(indices):
     idx2, idx3 = indices
     skip_if_redis_version_below(idx2.client, "8.4.0")
@@ -295,7 +290,6 @@ def test_hybrid_search_query(indices):
     assert_results_equal(res2, res3)
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason="Requires redis-py >= 7.1.0")
 @pytest.mark.asyncio
 async def test_hybrid_search_query_async(async_indices):
     aidx2, aidx3 = async_indices
