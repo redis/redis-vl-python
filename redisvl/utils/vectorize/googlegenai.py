@@ -178,6 +178,9 @@ class GoogleGenAIVectorizer(BaseVectorizer):
     Google's limits apply to each input, for example a video of up to 120
     seconds, or 80 seconds with audio on Vertex AI; there is no client-side
     chunking.
+    With ``gemini-embedding-2``, you can pass multiple images or videos as
+    separate inputs to ``embed_many`` with the default ``batch_size``; each
+    input gets its own embedding.
 
     .. code-block:: python
 
