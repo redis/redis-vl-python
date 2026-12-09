@@ -812,6 +812,52 @@ def test_transient_error_resends_only_the_failed_request(fake_genai, monkeypatch
     assert sent == [["a"], ["b"], ["b"], ["c"]]
 
 
+@pytest.mark.asyncio
+async def test_async_transient_error_resends_only_the_failed_request(
+    fake_genai, monkeypatch
+):
+    async def _no_sleep(_):
+        return None
+
+    # tenacity awaits asyncio.sleep between attempts; patched by name so the
+    # test does not depend on which method carries the retry decorator.
+    monkeypatch.setattr("asyncio.sleep", _no_sleep)
+    vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
+    client = FakeClient.instances[0]
+    send = client.aio.models.embed_content
+    sent = []
+
+    async def fails_once_on_second_request(**kwargs):
+        sent.append([_text_of(c) for c in kwargs["contents"]])
+        if len(sent) == 2:
+            raise FakeAPIError(429)
+        return await send(**kwargs)
+
+    monkeypatch.setattr(
+        client.aio.models, "embed_content", fails_once_on_second_request
+    )
+    result = await vectorizer.aembed_many(["a", "b", "c"], batch_size=1)
+
+    assert result == [_vec("a", None), _vec("b", None), _vec("c", None)]
+    assert sent == [["a"], ["b"], ["b"], ["c"]]
+
+
+def test_short_response_raises_after_one_request(fake_genai, monkeypatch):
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda _: None)
+    vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
+    client = FakeClient.instances[0]
+    sent = []
+
+    def returns_one_embedding(**kwargs):
+        sent.append(kwargs["contents"])
+        return FakeEmbedResponse([FakeContentEmbedding([1.0, 2.0, 3.0])])
+
+    monkeypatch.setattr(client.models, "embed_content", returns_one_embedding)
+    with pytest.raises(ValueError, match="returned 1 embedding"):
+        vectorizer.embed_many(["a", "b"], batch_size=2)
+    assert len(sent) == 1
+
+
 def test_missing_file_fails_before_any_request(fake_genai, tmp_path):
     vectorizer = GoogleGenAIVectorizer(model="gemini-embedding-2", api_config=_GEMINI)
     client = FakeClient.instances[0]
