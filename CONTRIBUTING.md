@@ -350,7 +350,7 @@ A brief tells the reviewer:
 
 - where to start reading, and why;
 - where the change could still fail, with file and line;
-- what wasn't verified, for example Redis versions outside the CI matrix;
+- what wasn't verified, for example a backend the tests replace with a stand-in, or a provider a shared-code change couldn't reach;
 - any evidence CI doesn't show, such as a regression test confirmed to fail without the fix;
 - which commit was reviewed, by which agent and model.
 
