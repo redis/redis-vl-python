@@ -28,3 +28,15 @@ def get_protocol_version(client) -> str | None:
         # This happens when ClusterPipeline doesn't have nodes_manager
         # Return None to let the caller decide what to do
         return None
+
+
+def get_search_options() -> dict:
+    """Options for a hand-built ``execute_command(FT.SEARCH, ...)`` call.
+
+    Search replies can hold binary values such as vectors, so the connection
+    must not decode them. The result parsers decode the text fields
+    themselves, on every protocol and redis-py version.
+    """
+    from redis.client import NEVER_DECODE
+
+    return {NEVER_DECODE: True}
