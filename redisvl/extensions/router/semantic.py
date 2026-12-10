@@ -447,7 +447,8 @@ class SemanticRouter(BaseModel):
         filter = ""
         for i, route in enumerate(self.routes):
             # The name sits in a single-quoted string literal, so a quote in it
-            # has to be escaped. A lone backslash already matches as written.
+            # has to be escaped. Backslashes are not escaped: the parser reads a
+            # run of them as one, and a trailing one escapes the closing quote.
             route_name = route.name.replace("'", "\\'")
             filter_str = f"(@route_name == '{route_name}' && @distance <= {route.distance_threshold})"
             if i > 0:
