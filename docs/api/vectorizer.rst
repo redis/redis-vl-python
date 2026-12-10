@@ -62,11 +62,11 @@ VertexAIVectorizer
 .. note::
     ``VertexAIVectorizer`` is **deprecated**. It uses Google's Vertex AI
     model-garden SDK, which Google has deprecated with a scheduled removal. Use
-    :class:`~redisvl.utils.vectorize.googlegenai.GoogleGenAIVectorizer` for text
-    embeddings on the supported ``google-genai`` SDK. The alias
+    :class:`~redisvl.utils.vectorize.googlegenai.GoogleGenAIVectorizer` on the
+    supported ``google-genai`` SDK instead: for text embeddings, and for image
+    and video embeddings with ``gemini-embedding-2``. The alias
     ``VertexAITextVectorizer`` (in ``redisvl.utils.vectorize.text``) is likewise
-    deprecated. Multimodal (image/video) migration is tracked in
-    `issue #620 <https://github.com/redis/redis-vl-python/issues/620>`_.
+    deprecated.
 
 .. autoclass:: VertexAIVectorizer
    :show-inheritance:
