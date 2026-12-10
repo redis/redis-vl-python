@@ -1007,14 +1007,15 @@ def _two_small_images(tmp_path):
 
 
 def _vertex_api_config():
+    # gemini-embedding-2 is served at the global location, not in every
+    # region, so the location is fixed rather than read from GCP_LOCATION.
     project = os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT_ID")
-    location = os.getenv("GOOGLE_CLOUD_LOCATION") or os.getenv("GCP_LOCATION")
-    if not (project and location):
+    if not project:
         pytest.skip(
-            "GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION (or GCP_PROJECT_ID "
-            "and GCP_LOCATION) are required, with Application Default Credentials"
+            "GOOGLE_CLOUD_PROJECT (or GCP_PROJECT_ID) is required, with "
+            "Application Default Credentials"
         )
-    return {"backend": "vertex", "project_id": project, "location": location}
+    return {"backend": "vertex", "project_id": project, "location": "global"}
 
 
 @pytest.mark.requires_api_keys
