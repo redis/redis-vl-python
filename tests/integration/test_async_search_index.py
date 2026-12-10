@@ -544,6 +544,7 @@ async def test_batch_search(async_index):
     [
         pytest.param({}, id="default"),
         pytest.param({"protocol": 3}, id="protocol-3"),
+        pytest.param({"decode_responses": True}, id="decode-responses"),
         pytest.param(
             {"legacy_responses": False},
             id="new-response-format",
@@ -562,6 +563,7 @@ async def test_client_from_existing_search_and_clear(
     """User-provided async redis-py clients support introspection, search and clear."""
     name = redis_test_name("async_client_index")
     prefix = f"{name}:"
+    embedding = array_to_buffer([0.1, 0.1, 0.1], "float32")
     client = AsyncRedis.from_url(redis_url, **client_kwargs)
     index = AsyncSearchIndex.from_dict(
         {
@@ -594,7 +596,7 @@ async def test_client_from_existing_search_and_clear(
         await index.load(
             [
                 {"id": "1", "test": "foo", "title": "suffix trie"},
-                {"id": "2", "test": "bar", "title": "goodbye"},
+                {"id": "2", "test": "bar", "title": "goodbye", "embedding": embedding},
             ],
             id_field="id",
         )
@@ -605,6 +607,9 @@ async def test_client_from_existing_search_and_clear(
         assert reopened.schema == index.schema
         assert results[0].total == 1
         assert results[0].docs[0]["id"] == f"{prefix}1"
+        # fetch() used to raise UnicodeDecodeError here with decode_responses=True
+        # (#875). The vector is on "2" because batch_search() returns "1" (#880).
+        assert (await index.fetch("2"))["embedding"] == embedding
 
         # search(), query() and clear() read each reply as a Result too.
         assert (await index.search("@test:{foo}")).total == 1

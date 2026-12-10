@@ -607,6 +607,7 @@ def test_batch_search(index):
     [
         pytest.param({}, id="default"),
         pytest.param({"protocol": 3}, id="protocol-3"),
+        pytest.param({"decode_responses": True}, id="decode-responses"),
         pytest.param(
             {"legacy_responses": False},
             id="new-response-format",
@@ -625,6 +626,7 @@ def test_client_from_existing_search_and_clear(
     """User-provided redis-py clients support introspection, search and clear."""
     name = redis_test_name("client_index")
     prefix = f"{name}:"
+    embedding = array_to_buffer([0.1, 0.1, 0.1], "float32")
     client = Redis.from_url(redis_url, **client_kwargs)
     index = SearchIndex.from_dict(
         {
@@ -657,7 +659,7 @@ def test_client_from_existing_search_and_clear(
         index.load(
             [
                 {"id": "1", "test": "foo", "title": "suffix trie"},
-                {"id": "2", "test": "bar", "title": "goodbye"},
+                {"id": "2", "test": "bar", "title": "goodbye", "embedding": embedding},
             ],
             id_field="id",
         )
@@ -668,6 +670,9 @@ def test_client_from_existing_search_and_clear(
         assert reopened.schema == index.schema
         assert results[0].total == 1
         assert results[0].docs[0]["id"] == f"{prefix}1"
+        # fetch() used to raise UnicodeDecodeError here with decode_responses=True
+        # (#875). The vector is on "2" because batch_search() returns "1" (#880).
+        assert index.fetch("2")["embedding"] == embedding
 
         # search(), query() and clear() read each reply as a Result too.
         assert index.search("@test:{foo}").total == 1
