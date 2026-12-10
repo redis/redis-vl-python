@@ -425,6 +425,7 @@ class BaseVectorQuery:
     SEARCH_BUFFER_CAPACITY: str = "SEARCH_BUFFER_CAPACITY"
     SEARCH_BUFFER_CAPACITY_PARAM: str = "SEARCH_BUFFER_CAPACITY"
 
+    _vector_field_name: str
     _normalize_vector_distance: bool = False
 
 
@@ -915,17 +916,17 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
                 of vectors to fetch in each batch. Larger values may improve performance
                 at the cost of memory usage. Only applies when hybrid_policy="BATCHES".
                 Defaults to None, which lets Redis auto-select an appropriate batch size.
-          normalize_vector_distance (bool): Redis supports 3 distance metrics: L2 (euclidean),
+            normalize_vector_distance (bool): Redis supports 3 distance metrics: L2 (euclidean),
                 IP (inner product), and COSINE. By default, L2 distance returns an unbounded value.
                 COSINE distance returns a value between 0 and 2. IP returns a value determined by
                 the magnitude of the vector. Setting this flag to true converts COSINE and L2 distance
                 to a similarity score between 0 and 1, and converts ``distance_threshold`` from a
-                ``[0, 1]`` similarity score to the index's distance metric when run through
-                ``SearchIndex.query``, ``SearchIndex.batch_query``, ``AsyncSearchIndex.query``, or
-                ``AsyncSearchIndex.batch_query``. Calling ``search(q.query, q.params)`` directly
-                does not know the schema metric, so ``params`` alone uses the COSINE formula.
-                Note: setting this flag to true for IP will throw a warning since by definition
-                COSINE similarity is normalized IP.
+                ``[0, 1]`` similarity score using the index's COSINE or L2 metric when run through
+                ``SearchIndex`` or ``AsyncSearchIndex`` (``query``, ``batch_query``, or ``paginate``).
+                Calling ``search(q.query, q.params)`` directly does not know the schema metric, so
+                ``params`` alone uses the COSINE formula. Note: setting this flag to true for IP
+                emits a warning and keeps the COSINE fallback threshold, since by definition COSINE
+                similarity is normalized IP.
 
         Raises:
             TypeError: If filter_expression is not of type redisvl.query.FilterExpression
@@ -991,13 +992,12 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
             self.in_order()
 
     def set_distance_threshold(self, distance_threshold: float):
-       """Set the distance threshold for the query.
+        """Set the distance threshold for the query.
 
         When ``normalize_vector_distance`` is True, pass a similarity score in
-        ``[0, 1]``. ``SearchIndex.query``, ``SearchIndex.batch_query``,
-        ``AsyncSearchIndex.query``, and ``AsyncSearchIndex.batch_query`` convert
-        it using the index's distance metric; ``params`` alone uses the COSINE
-        formula because the query object does not know the schema metric.
+        ``[0, 1]``; ``SearchIndex`` and ``AsyncSearchIndex`` (``query``,
+        ``batch_query``, and ``paginate``) convert it using the index's COSINE or
+        L2 metric, while ``params`` alone uses the COSINE formula.
 
         Args:
             distance_threshold (float): Vector distance threshold.

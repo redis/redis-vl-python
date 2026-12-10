@@ -419,17 +419,14 @@ def _has_missing_field_payload(
         return query.DISTANCE_ID not in doc_dict
     return False
 
+
 def _get_vector_distance_metric(
     query: BaseVectorQuery, schema: IndexSchema
-    ) -> VectorDistanceMetric | None:
+) -> VectorDistanceMetric:
     """Look up the vector field's distance metric from the index schema."""
-    field = schema.fields.get(query._vector_field_name)
-    if field is None:
-        return None
-    distance_metric = getattr(field.attrs, "distance_metric", None)
-    if distance_metric is None:
-        return None
-    return VectorDistanceMetric(distance_metric.upper())
+    return VectorDistanceMetric(
+        schema.fields[query._vector_field_name].attrs.distance_metric.upper()  # type: ignore[union-attr]
+    )
 
 
 def _prepare_query_params(query: BaseQuery, schema: IndexSchema) -> dict[str, Any]:
@@ -444,8 +441,12 @@ def _prepare_query_params(query: BaseQuery, schema: IndexSchema) -> dict[str, An
         and query._normalize_vector_distance
         and query._normalized_distance_threshold is not None
     ):
-        dist_metric = _get_vector_distance_metric(query, schema)
-        if dist_metric is not None:
+        field = schema.fields.get(query._vector_field_name)
+        if (
+            field is not None
+            and getattr(field.attrs, "distance_metric", None) is not None
+        ):
+            dist_metric = _get_vector_distance_metric(query, schema)
             denorm_fn = VECTOR_DENORM_MAP[dist_metric.value]
             if denorm_fn is not None:
                 params = {
@@ -456,7 +457,7 @@ def _prepare_query_params(query: BaseQuery, schema: IndexSchema) -> dict[str, An
                 }
     return params
 
-    
+
 def process_results(
     results: "Result", query: BaseQuery, schema: IndexSchema
 ) -> list[dict[str, Any]]:
@@ -515,9 +516,7 @@ def process_results(
                 "Attempting to normalize inner product distance metric. Use cosine distance instead which is normalized inner product by definition."
             )
 
-        norm_fn = (
-            VECTOR_NORM_MAP[dist_metric.value] if dist_metric is not None else None
-        )
+        norm_fn = VECTOR_NORM_MAP[dist_metric.value]
     else:
         norm_fn = None
 
