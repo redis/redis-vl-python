@@ -10,7 +10,7 @@ iterator's loop, not the server. The live multi-batch tests in
 """
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from redis.commands.search.aggregation import Cursor
@@ -99,3 +99,55 @@ async def test_async_iter_keys_by_filter_dedupes_repeated_cursor_rows():
 
     assert batches == EXPECTED_BATCHES
     assert replay.reads == 4
+
+
+def test_key_iteration_fetches_only_needed_pages_and_closes_cursor():
+    index, (replay,) = _index(SearchIndex, _ReplayCursor, drains=1)
+    keys = index.iter(batch_size=2)
+    assert replay.reads == 0
+    assert next(keys) == "k:1"
+    assert next(keys) == "k:2"
+    assert replay.reads == 1
+    # A document updated during the scan can reappear on the next page.
+    assert next(keys) == "k:1"
+    assert replay.reads == 2
+    keys.close()
+    index.client.execute_command.assert_called_once_with(
+        "FT.CURSOR", "DEL", index.name, 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_async_key_iteration_fetches_only_needed_pages_and_closes_cursor():
+    index, (replay,) = _index(AsyncSearchIndex, _AsyncReplayCursor, drains=1)
+    index.client.execute_command = AsyncMock()
+    keys = index.aiter(batch_size=2)
+    assert replay.reads == 0
+    assert await anext(keys) == "k:1"
+    assert await anext(keys) == "k:2"
+    assert replay.reads == 1
+    assert await anext(keys) == "k:1"
+    assert replay.reads == 2
+    await keys.aclose()
+    index.client.execute_command.assert_awaited_once_with(
+        "FT.CURSOR", "DEL", index.name, 1
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "batch_size,error",
+    [(True, TypeError), (1.5, TypeError), (0, ValueError), (-1, ValueError)],
+)
+async def test_key_iteration_rejects_invalid_batch_size_without_reading(
+    batch_size, error
+):
+    sync_index, (sync_replay,) = _index(SearchIndex, _ReplayCursor, drains=1)
+    async_index, (async_replay,) = _index(
+        AsyncSearchIndex, _AsyncReplayCursor, drains=1
+    )
+    with pytest.raises(error, match="batch_size"):
+        next(sync_index.iter(batch_size=batch_size))
+    with pytest.raises(error, match="batch_size"):
+        await anext(async_index.aiter(batch_size=batch_size))
+    assert sync_replay.reads == async_replay.reads == 0

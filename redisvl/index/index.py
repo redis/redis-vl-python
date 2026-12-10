@@ -5,6 +5,7 @@ import threading
 import time
 import warnings
 import weakref
+from contextlib import aclosing, closing
 from dataclasses import dataclass
 from math import ceil
 from typing import (
@@ -15,7 +16,6 @@ from typing import (
     ClassVar,
     Generator,
     Iterable,
-    Iterator,
     Sequence,
     cast,
 )
@@ -78,7 +78,7 @@ from redisvl.query import (
     TextQuery,
 )
 from redisvl.query.aggregate import AggregateHybridQuery
-from redisvl.query.filter import FilterExpression, is_match_all_filter
+from redisvl.query.filter import FilterExpression, is_match_all_filter, render_filter
 from redisvl.redis.connection import (
     _REMOVED_INDEX_KWARGS,
     RedisConnectionFactory,
@@ -307,14 +307,30 @@ def _agg_row_to_key(row: Any) -> str:
     return decoded[key_field_index + 1]
 
 
-def _dedupe_keys(keys: Iterable[str], seen: set[str]) -> list[str]:
-    """Filter ``keys`` down to those not already in ``seen``, updating ``seen``.
+def _validate_iteration_batch_size(batch_size: int) -> None:
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise TypeError("batch_size must be an integer")
+    if batch_size < 1:
+        raise ValueError("batch_size must be greater than 0")
 
-    Repeats *within* ``keys`` are collapsed too, so one pass over a cursor page
-    yields each key at most once across the whole iteration. Cursor order falls
-    out of the implementation but nothing depends on it. See
-    :meth:`SearchIndex._iter_keys_by_filter` for why a cursor repeats keys.
-    """
+
+def _key_cursor_request(
+    filter_expression: str | FilterExpression, batch_size: int
+) -> AggregateRequest:
+    return (
+        AggregateRequest(str(filter_expression))
+        .load("__key")
+        .cursor(count=batch_size, max_idle=BULK_CURSOR_MAX_IDLE_SECONDS)
+        .dialect(2)
+    )
+
+
+def _cursor_page_keys(rows: Iterable[Any], seen: set[str] | None) -> list[str]:
+    """Read a page of keys, optionally de-duplicating across a bulk operation."""
+    # An expired document produces an empty row with no __key.
+    keys = (_agg_row_to_key(row) for row in rows if row)
+    if seen is None:
+        return list(keys)
     fresh = []
     for key in keys:
         if key not in seen:
@@ -1841,41 +1857,52 @@ class SearchIndex(BaseSearchIndex):
 
         return BulkResult(matched=matched, processed=total_updated, completed=True)
 
-    def _iter_keys_by_filter(
-        self, filter_expression: str | FilterExpression, batch_size: int
-    ) -> Iterator[list[str]]:
-        """Yield batches of distinct document keys matching a filter.
+    def iter(
+        self,
+        filter_expression: str | FilterExpression | None = None,
+        *,
+        batch_size: int = DEFAULT_BULK_BATCH_SIZE,
+    ) -> Generator[str, None, None]:
+        """Yield full Redis keys that match the filter, one cursor page at a time.
 
-        Uses ``FT.AGGREGATE ... LOAD 1 @__key WITHCURSOR`` to page through a
-        match set of any size (unlike ``FT.SEARCH`` + ``LIMIT``, which is capped
-        by ``MAXSEARCHRESULTS`` and non-deterministic without a unique sort).
-        The server-side cursor is always released on exit, even if iteration is
-        abandoned early or errors.
+        Pass a filter expression such as ``Tag("category") == "news"``, or
+        omit the filter to visit the whole index. Each Redis request fetches
+        up to ``batch_size`` keys. Only the current page is buffered.
 
-        Keys are de-duplicated because a cursor is a position in an ascending
-        walk of internal document ids, not a snapshot, so it can return the same
-        key on two pages — RediSearch has no in-place update, so any write
-        appends a new, higher id ahead of the cursor. Dropping the ``seen`` set
-        would make callers write and count a document twice, which churns the
-        index further and provokes more repeats. It does not help the opposite
-        direction: a cursor may also return *fewer* rows than matched, so a full
-        drain is no proof every match was seen.
-
-        Two consequences: a batch can be smaller than ``batch_size`` (an
-        all-repeat page yields nothing), and memory is ``O(match count)`` — this
-        is not a streaming iterator, so callers with very large match sets should
-        partition the filter.
+        The cursor does not impose a sort order or take a snapshot. Changing
+        the index during iteration can repeat or omit keys. The cursor requests
+        five minutes of idle time between page reads. Redis can enforce a shorter
+        limit. Reading an expired cursor raises ``RedisSearchError``. Call
+        ``close()`` if you stop before exhaustion to release the cursor.
         """
-        request = (
-            AggregateRequest(str(filter_expression))
-            .load("__key")
-            .cursor(count=batch_size, max_idle=BULK_CURSOR_MAX_IDLE_SECONDS)
-            .dialect(2)
-        )
+        _validate_iteration_batch_size(batch_size)
+        expression = render_filter(filter_expression) or "*"
+        with closing(
+            self._iter_keys_by_filter(expression, batch_size, deduplicate=False)
+        ) as pages:
+            for page in pages:
+                yield from page
+
+    def _iter_keys_by_filter(
+        self,
+        filter_expression: str | FilterExpression,
+        batch_size: int,
+        *,
+        deduplicate: bool = True,
+    ) -> Generator[list[str], None, None]:
+        """Read key-only cursor pages, releasing the cursor on close or error.
+
+        Unlike unsorted FT.SEARCH with LIMIT, FT.AGGREGATE WITHCURSOR can
+        traverse a static match set without offset paging or MAXSEARCHRESULTS.
+        Updating a document may give it another internal ID ahead of the cursor.
+        Bulk updates keep a set across pages to avoid counting such a key twice.
+        Read-only iteration retains only the current page.
+        """
+        request = _key_cursor_request(filter_expression, batch_size)
         name = self.schema.index.name
         ft = self._redis_client.ft(name)  # type: ignore[union-attr]
         cid = 0
-        seen: set[str] = set()
+        seen: set[str] | None = set() if deduplicate else None
         try:
             result = to_aggregate_result(ft.aggregate(request), request)
             while True:
@@ -1883,10 +1910,7 @@ class SearchIndex(BaseSearchIndex):
                 # block can release the cursor even if row parsing raises.
                 # A cursor id of 0 signals the server has released the cursor.
                 cid = result.cursor.cid if result.cursor else 0
-                # Expired matched documents produce an empty row with no __key.
-                keys = _dedupe_keys(
-                    (_agg_row_to_key(row) for row in result.rows if row), seen
-                )
+                keys = _cursor_page_keys(result.rows, seen)
                 if keys:
                     yield keys
                 if not cid or result.cursor is None:
@@ -3214,26 +3238,39 @@ class AsyncSearchIndex(BaseSearchIndex):
 
         return BulkResult(matched=matched, processed=total_updated, completed=True)
 
-    async def _iter_keys_by_filter(
-        self, filter_expression: str | FilterExpression, batch_size: int
-    ) -> AsyncGenerator[list[str], None]:
-        """Yield batches of distinct document keys matching a filter (async).
+    async def aiter(
+        self,
+        filter_expression: str | FilterExpression | None = None,
+        *,
+        batch_size: int = DEFAULT_BULK_BATCH_SIZE,
+    ) -> AsyncGenerator[str, None]:
+        """Yield matching Redis keys asynchronously. See :meth:`SearchIndex.iter`.
 
-        De-duplicates keys across cursor pages and always releases the
-        server-side cursor on exit. See the sync counterpart for why a cursor
-        repeats keys and why that makes memory ``O(match count)``.
+        Call ``aclose()`` when stopping early to release the server-side cursor.
         """
+        _validate_iteration_batch_size(batch_size)
+        expression = render_filter(filter_expression) or "*"
+        async with aclosing(
+            self._iter_keys_by_filter(expression, batch_size, deduplicate=False)
+        ) as pages:
+            async for page in pages:
+                for key in page:
+                    yield key
+
+    async def _iter_keys_by_filter(
+        self,
+        filter_expression: str | FilterExpression,
+        batch_size: int,
+        *,
+        deduplicate: bool = True,
+    ) -> AsyncGenerator[list[str], None]:
+        """Read key-only cursor pages. See :meth:`SearchIndex._iter_keys_by_filter`."""
+        request = _key_cursor_request(filter_expression, batch_size)
         client = await self._get_client()
-        request = (
-            AggregateRequest(str(filter_expression))
-            .load("__key")
-            .cursor(count=batch_size, max_idle=BULK_CURSOR_MAX_IDLE_SECONDS)
-            .dialect(2)
-        )
         name = self.schema.index.name
         ft = client.ft(name)
         cid = 0
-        seen: set[str] = set()
+        seen: set[str] | None = set() if deduplicate else None
         try:
             result = to_aggregate_result(
                 await ft.aggregate(request), request  # type: ignore[arg-type]
@@ -3243,10 +3280,7 @@ class AsyncSearchIndex(BaseSearchIndex):
                 # block can release the cursor even if row parsing raises.
                 # A cursor id of 0 signals the server has released the cursor.
                 cid = result.cursor.cid if result.cursor else 0
-                # Expired matched documents produce an empty row with no __key.
-                keys = _dedupe_keys(
-                    (_agg_row_to_key(row) for row in result.rows if row), seen
-                )
+                keys = _cursor_page_keys(result.rows, seen)
                 if keys:
                     yield keys
                 if not cid or result.cursor is None:

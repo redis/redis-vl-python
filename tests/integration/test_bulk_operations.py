@@ -60,6 +60,27 @@ def json_index(worker_id, client):
     index.delete(drop=True)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index_fixture", ["hash_index", "json_index"])
+async def test_filter_key_iteration(request, index_fixture, async_client):
+    index = request.getfixturevalue(index_fixture)
+    async_index = AsyncSearchIndex(schema=index.schema, redis_client=async_client)
+    docs = _data(11)
+    index.load(docs, id_field="id")
+
+    for expression, expected in [
+        ("*", [index.key(doc["id"]) for doc in docs]),
+        (
+            Tag("cat") == "a",
+            [index.key(doc["id"]) for doc in docs if doc["cat"] == "a"],
+        ),
+        (Tag("cat") == "absent", []),
+    ]:
+        assert sorted(index.iter(expression, batch_size=2)) == sorted(expected)
+        keys = [key async for key in async_index.aiter(expression, batch_size=2)]
+        assert sorted(keys) == sorted(expected)
+
+
 # --------------------------------------------------------------------------- #
 # BulkResult contract
 # --------------------------------------------------------------------------- #
