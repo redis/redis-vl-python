@@ -1,6 +1,8 @@
 import builtins
 import io
+import json
 import logging
+import ssl
 import sys
 import types
 from pathlib import Path
@@ -733,8 +735,22 @@ def _validation_error() -> ValidationError:
         TransportError("token endpoint unreachable"),
         # google-auth refreshes tokens over `requests`, not httpx.
         requests.exceptions.ReadTimeout("timed out"),
+        # A response body cut off in transit. Both are ValueErrors.
+        json.JSONDecodeError("Expecting value", '{"embeddings": [', 16),
+        UnicodeDecodeError("utf-8", b"\xe2\x82", 0, 2, "unexpected end of data"),
+        # An OSError and a ValueError. aiohttp's certificate error subclasses
+        # it, where httpx raises ConnectError for the same failure.
+        ssl.SSLCertVerificationError("certificate verify failed"),
     ],
-    ids=["rate-limited", "retryable-refresh", "auth-transport", "requests-timeout"],
+    ids=[
+        "rate-limited",
+        "retryable-refresh",
+        "auth-transport",
+        "requests-timeout",
+        "truncated-json",
+        "truncated-utf8",
+        "tls-certificate",
+    ],
 )
 def test_transient_error_is_retried(fake_genai, monkeypatch, error):
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
@@ -776,8 +792,16 @@ async def test_async_truncated_response_is_retried(fake_genai, monkeypatch, meth
         RefreshError("invalid_grant"),
         TypeError("bad input"),
         _validation_error(),
+        # google-genai's check, before sending, of an option the backend lacks.
+        ValueError("auto_truncate parameter is not supported in Gemini API."),
     ],
-    ids=["permission-denied", "rejected-credentials", "bad-input", "bad-config"],
+    ids=[
+        "permission-denied",
+        "rejected-credentials",
+        "bad-input",
+        "bad-config",
+        "unsupported-option",
+    ],
 )
 def test_permanent_error_is_not_retried(fake_genai, monkeypatch, error):
     vectorizer = GoogleGenAIVectorizer(api_config={"api_key": "k"})
