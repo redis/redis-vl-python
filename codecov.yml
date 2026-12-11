@@ -5,7 +5,7 @@
 # .github/workflows/test.yml):
 #   core     every leg of the PR test matrix; skips the API-key tests
 #   service  the full suite plus the API-key tests (`make test-all` on
-#            Python 3.11); fork PRs skip it, and Dependabot PRs upload
+#            Python 3.12); fork PRs skip it, and Dependabot PRs upload
 #            nothing because they get no token
 #   cluster  the `requires_cluster` tests, on the nightly schedule and manual
 #            runs only
