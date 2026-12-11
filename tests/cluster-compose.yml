@@ -7,131 +7,126 @@
 #   `cluster-tests` job in .github/workflows/test.yml does. macOS does not
 #   resolve the name by default either.
 services:
+  # Each xdist worker runs its own cluster on its own ports, taken from
+  # REDIS_CLUSTER_PORT_PREFIX, which `redis_cluster_container` in
+  # tests/conftest.py sets per worker. Node N uses port <prefix>N and bus port
+  # 1<prefix>N, so the default of 700 gives 7001-7006 and 17001-17006. A node
+  # listens, announces and is published on the same port: peers and clients
+  # reach it at the announced port, `redis-cli --cluster create` reconnects to
+  # it there, and the setup script and healthcheck below use the same number.
   redis-node-1:
     image: "redis:8.4"
     command:
       - redis-server
-      - --port 7001
+      - --port ${REDIS_CLUSTER_PORT_PREFIX:-700}1
       - --cluster-enabled yes
       - --cluster-config-file nodes.conf
       - --cluster-node-timeout 5000
       - --appendonly yes
       - --cluster-announce-ip host.docker.internal
-      - --cluster-announce-port 7001
-      - --cluster-announce-bus-port 17001
+      - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}1
+      - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}1
       - --protected-mode no
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "7001:7001"
-      - "17001:17001"
-    volumes:
-      - ./data/7001:/data
+      - "${REDIS_CLUSTER_PORT_PREFIX:-700}1:${REDIS_CLUSTER_PORT_PREFIX:-700}1"
+      - "1${REDIS_CLUSTER_PORT_PREFIX:-700}1:1${REDIS_CLUSTER_PORT_PREFIX:-700}1"
 
   redis-node-2:
     image: "redis:8.4"
     command:
       - redis-server
-      - --port 7002
+      - --port ${REDIS_CLUSTER_PORT_PREFIX:-700}2
       - --cluster-enabled yes
       - --cluster-config-file nodes.conf
       - --cluster-node-timeout 5000
       - --appendonly yes
       - --cluster-announce-ip host.docker.internal
-      - --cluster-announce-port 7002
-      - --cluster-announce-bus-port 17002
+      - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}2
+      - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}2
       - --protected-mode no
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "7002:7002"
-      - "17002:17002"
-    volumes:
-      - ./data/7002:/data
+      - "${REDIS_CLUSTER_PORT_PREFIX:-700}2:${REDIS_CLUSTER_PORT_PREFIX:-700}2"
+      - "1${REDIS_CLUSTER_PORT_PREFIX:-700}2:1${REDIS_CLUSTER_PORT_PREFIX:-700}2"
 
   redis-node-3:
     image: "redis:8.4"
     command:
       - redis-server
-      - --port 7003
+      - --port ${REDIS_CLUSTER_PORT_PREFIX:-700}3
       - --cluster-enabled yes
       - --cluster-config-file nodes.conf
       - --cluster-node-timeout 5000
       - --appendonly yes
       - --cluster-announce-ip host.docker.internal
-      - --cluster-announce-port 7003
-      - --cluster-announce-bus-port 17003
+      - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}3
+      - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}3
       - --protected-mode no
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "7003:7003"
-      - "17003:17003"
-    volumes:
-      - ./data/7003:/data
+      - "${REDIS_CLUSTER_PORT_PREFIX:-700}3:${REDIS_CLUSTER_PORT_PREFIX:-700}3"
+      - "1${REDIS_CLUSTER_PORT_PREFIX:-700}3:1${REDIS_CLUSTER_PORT_PREFIX:-700}3"
 
   redis-node-4:
     image: "redis:8.4"
     command:
       - redis-server
-      - --port 7004
+      - --port ${REDIS_CLUSTER_PORT_PREFIX:-700}4
       - --cluster-enabled yes
       - --cluster-config-file nodes.conf
       - --cluster-node-timeout 5000
       - --appendonly yes
       - --cluster-announce-ip host.docker.internal
-      - --cluster-announce-port 7004
-      - --cluster-announce-bus-port 17004
+      - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}4
+      - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}4
       - --protected-mode no
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "7004:7004"
-      - "17004:17004"
-    volumes:
-      - ./data/7004:/data
+      - "${REDIS_CLUSTER_PORT_PREFIX:-700}4:${REDIS_CLUSTER_PORT_PREFIX:-700}4"
+      - "1${REDIS_CLUSTER_PORT_PREFIX:-700}4:1${REDIS_CLUSTER_PORT_PREFIX:-700}4"
 
   redis-node-5:
     image: "redis:8.4"
     command:
       - redis-server
-      - --port 7005
+      - --port ${REDIS_CLUSTER_PORT_PREFIX:-700}5
       - --cluster-enabled yes
       - --cluster-config-file nodes.conf
       - --cluster-node-timeout 5000
       - --appendonly yes
       - --cluster-announce-ip host.docker.internal
-      - --cluster-announce-port 7005
-      - --cluster-announce-bus-port 17005
+      - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}5
+      - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}5
       - --protected-mode no
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "7005:7005"
-      - "17005:17005"
-    volumes:
-      - ./data/7005:/data
+      - "${REDIS_CLUSTER_PORT_PREFIX:-700}5:${REDIS_CLUSTER_PORT_PREFIX:-700}5"
+      - "1${REDIS_CLUSTER_PORT_PREFIX:-700}5:1${REDIS_CLUSTER_PORT_PREFIX:-700}5"
 
   redis-node-6:
     image: "redis:8.4"
     command:
       - redis-server
-      - --port 7006
+      - --port ${REDIS_CLUSTER_PORT_PREFIX:-700}6
       - --cluster-enabled yes
       - --cluster-config-file nodes.conf
       - --cluster-node-timeout 5000
       - --appendonly yes
       - --cluster-announce-ip host.docker.internal
-      - --cluster-announce-port 7006
-      - --cluster-announce-bus-port 17006
+      - --cluster-announce-port ${REDIS_CLUSTER_PORT_PREFIX:-700}6
+      - --cluster-announce-bus-port 1${REDIS_CLUSTER_PORT_PREFIX:-700}6
       - --protected-mode no
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "7006:7006"
-      - "17006:17006"
-    volumes:
-      - ./data/7006:/data
+      - "${REDIS_CLUSTER_PORT_PREFIX:-700}6:${REDIS_CLUSTER_PORT_PREFIX:-700}6"
+      - "1${REDIS_CLUSTER_PORT_PREFIX:-700}6:1${REDIS_CLUSTER_PORT_PREFIX:-700}6"
 
   redis-cluster-setup:
     image: "redis:8.4"
@@ -153,7 +148,7 @@ services:
         echo "Waiting for Redis nodes to be available..."
         sleep 15
 
-        NODES="redis-node-1:7001 redis-node-2:7002 redis-node-3:7003 redis-node-4:7004 redis-node-5:7005 redis-node-6:7006"
+        NODES="redis-node-1:${REDIS_CLUSTER_PORT_PREFIX:-700}1 redis-node-2:${REDIS_CLUSTER_PORT_PREFIX:-700}2 redis-node-3:${REDIS_CLUSTER_PORT_PREFIX:-700}3 redis-node-4:${REDIS_CLUSTER_PORT_PREFIX:-700}4 redis-node-5:${REDIS_CLUSTER_PORT_PREFIX:-700}5 redis-node-6:${REDIS_CLUSTER_PORT_PREFIX:-700}6"
 
         echo "Force resetting all nodes before cluster creation..."
         for NODE_ADDR_PORT in $$NODES; do
@@ -216,7 +211,7 @@ services:
         tail -f /dev/null
     healthcheck:
       test: >
-        sh -c "redis-cli -h redis-node-1 -p 7001 cluster info | grep -q 'cluster_state:ok'"
+        sh -c "redis-cli -h redis-node-1 -p ${REDIS_CLUSTER_PORT_PREFIX:-700}1 cluster info | grep -q 'cluster_state:ok'"
       interval: 5s
       timeout: 5s
       retries: 12

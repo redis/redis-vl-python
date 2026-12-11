@@ -80,6 +80,12 @@ def redis_container(worker_id):
 @pytest.fixture(scope="session")
 def redis_cluster_container(worker_id):
     project_name = f"redis_test_cluster_{worker_id}"
+    # Give each xdist worker its own host ports; see tests/cluster-compose.yml.
+    worker_index = 0 if worker_id == "master" else int(worker_id.removeprefix("gw"))
+    if worker_index > 99:
+        raise ValueError("The cluster port scheme supports at most 100 xdist workers")
+    port_prefix = str(700 + worker_index)
+    os.environ["REDIS_CLUSTER_PORT_PREFIX"] = port_prefix
     # Use cwd if not running in GitHub Actions
     pwd = os.getcwd()
     compose_file = os.path.join(
@@ -157,8 +163,8 @@ def redis_cluster_container(worker_id):
                 stderr=result.stderr,
             )
 
-        # If we get here, setup was successful
-        yield
+        # If we get here, setup was successful. Yield the first node's port.
+        yield int(f"{port_prefix}1")
     finally:
         # Always clean up
         try:
@@ -192,8 +198,7 @@ def redis_url(redis_container):
 
 @pytest.fixture(scope="session")
 def redis_cluster_url(redis_cluster_container):
-    # Hard-coded due to Docker issues
-    return "redis://localhost:7001"
+    return f"redis://localhost:{redis_cluster_container}"
 
 
 @pytest.fixture
