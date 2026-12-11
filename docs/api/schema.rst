@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for RedisVL IndexSchema: index settings, field types and vector field attributes.
+
 ***********
 Schema
 ***********

@@ -1,3 +1,6 @@
+.. meta::
+   :description: Reference for the rvl command line interface: index, stats, migrate, mcp and version commands and their options.
+
 **********************
 Command Line Interface
 **********************
@@ -708,6 +711,55 @@ Show status for an in-progress or completed batch migration.
 .. code-block:: bash
 
     rvl migrate batch-status --state <batch_state.yaml>
+
+rvl mcp
+-------
+
+Run the RedisVL MCP server, which exposes one or more existing Redis indexes to MCP clients through the ``list-indexes``, ``search-records`` and optional ``upsert-records`` tools. The command needs the ``mcp`` extra (``pip install 'redisvl[mcp]'``); without it, ``rvl mcp`` exits with an error telling you to install it.
+
+**Syntax**
+
+.. code-block:: bash
+
+    rvl mcp --config <path> [--read-only] [--transport <type>] [--host <host>] [--port <port>] [--allow-unauthenticated]
+
+**Options**
+
+.. list-table::
+   :widths: 30 70
+   :header-rows: 1
+
+   * - Option
+     - Description
+   * - ``--config``
+     - Path to the MCP YAML config (required)
+   * - ``--read-only``
+     - Disable writes across every index, so ``upsert-records`` is not registered
+   * - ``--transport``
+     - ``stdio`` (default), ``streamable-http`` or ``sse``
+   * - ``--host``
+     - Bind address for the HTTP transports (default: ``127.0.0.1``)
+   * - ``--port``
+     - Bind port for the HTTP transports (default: ``8000``)
+   * - ``--allow-unauthenticated``
+     - Allow an HTTP transport to bind a non-loopback host without JWT authentication
+
+**Examples**
+
+.. code-block:: bash
+
+    # Serve over stdio for a local MCP client
+    rvl mcp --config /path/to/mcp.yaml
+
+    # Run without installing RedisVL into the current environment
+    uvx --from 'redisvl[mcp]' rvl mcp --config /path/to/mcp.yaml
+
+    # Serve search only, over Streamable HTTP on loopback
+    rvl mcp --config /path/to/mcp.yaml --read-only --transport streamable-http --port 8000
+
+``rvl mcp`` reads its Redis connection from the config (``server.redis_url``), not from the connection flags above.
+
+For the config format, the tool contracts and authentication, see :doc:`/user_guide/how_to_guides/mcp` and :doc:`/concepts/mcp`.
 
 Exit Codes
 ==========

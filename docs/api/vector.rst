@@ -1,3 +1,5 @@
+.. meta::
+   :description: API reference for the RedisVL Vector class used to build multi-vector queries.
 
 ******
 Vector

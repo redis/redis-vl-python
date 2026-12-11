@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for RedisVL rerankers: Cohere, Hugging Face cross-encoder and VoyageAI.
+
 ***********
 Rerankers
 ***********

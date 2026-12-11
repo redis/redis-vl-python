@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for RedisVL caches: SemanticCache, LangCacheSemanticCache, EmbeddingsCache and their schema classes.
+
 *********
 LLM Cache
 *********

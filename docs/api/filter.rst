@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for RedisVL filter expressions: tag, numeric, text, geo and timestamp filters and how to combine them.
+
 ******
 Filter
 ******
