@@ -1,5 +1,10 @@
+import logging
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError, NoPermissionError
 
 from redisvl.extensions.router.schema import (
     DistanceAggregationMethod,
@@ -87,7 +92,7 @@ def test_route_threshold_assignment_is_validated():
 def test_update_route_thresholds_applies_nothing_when_any_value_is_invalid():
     from redisvl.extensions.router.semantic import SemanticRouter
 
-    # update_route_thresholds touches only `routes`, so skip the index setup;
+    # Validation fails before the config is saved, so skip the index setup;
     # vectorizer=None keeps model_construct from loading the default model.
     router = SemanticRouter.model_construct(
         routes=[
@@ -99,6 +104,59 @@ def test_update_route_thresholds_applies_nothing_when_any_value_is_invalid():
     with pytest.raises(ValidationError):
         router.update_route_thresholds({"greeting": 0.9, "farewell": float("nan")})
     assert router.route_thresholds == {"greeting": 0.5, "farewell": 0.5}
+
+
+# Each update method saves through its own call, so both are exercised.
+_CONFIG_UPDATES = [
+    pytest.param(
+        lambda r: r.update_route_thresholds({"greeting": 0.9}),
+        lambda r: r.route_thresholds["greeting"],
+        0.9,
+        id="thresholds",
+    ),
+    pytest.param(
+        lambda r: r.update_routing_config(RoutingConfig(max_k=3)),
+        lambda r: r.routing_config.max_k,
+        3,
+        id="routing_config",
+    ),
+]
+
+
+def _router_whose_config_save_raises(error):
+    from redisvl.extensions.router.semantic import SemanticRouter
+
+    router = SemanticRouter.model_construct(
+        name="r",
+        routes=[Route(name="greeting", references=["hello"])],
+        vectorizer=SimpleNamespace(type="hf", model="m"),
+        routing_config=RoutingConfig(),
+    )
+    router._index = MagicMock()
+    router._index._redis_client.json.return_value.set.side_effect = error
+    return router
+
+
+@pytest.mark.parametrize("update, observe, updated", _CONFIG_UPDATES)
+def test_config_update_without_write_permission_warns_and_applies_locally(
+    update, observe, updated, caplog
+):
+    router = _router_whose_config_save_raises(NoPermissionError("no json.set"))
+    with caplog.at_level(logging.WARNING):
+        update(router)
+    assert observe(router) == updated
+    assert "r:route_config" in caplog.text
+
+
+@pytest.mark.parametrize("update, observe, updated", _CONFIG_UPDATES)
+def test_config_update_leaves_router_unchanged_when_save_fails(
+    update, observe, updated
+):
+    router = _router_whose_config_save_raises(ConnectionError("down"))
+    before = observe(router)
+    with pytest.raises(ConnectionError):
+        update(router)
+    assert observe(router) == before
 
 
 def test_route_invalid_threshold_negative():
@@ -140,3 +198,9 @@ def test_routing_config_invalid_max_k():
     with pytest.raises(ValidationError) as excinfo:
         RoutingConfig(max_k=0)
     assert "Input should be greater than 0" in str(excinfo.value)
+
+
+def test_threshold_update_naming_no_route_writes_nothing():
+    router = _router_whose_config_save_raises(ConnectionError("down"))
+    router.update_route_thresholds({"nope": 0.4})
+    assert router.route_thresholds == {"greeting": 0.5}
