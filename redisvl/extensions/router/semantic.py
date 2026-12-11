@@ -528,6 +528,7 @@ class SemanticRouter(BaseModel):
             vector_field_name=ROUTE_VECTOR_FIELD_NAME,
             distance_threshold=float(distance_threshold),
             return_fields=["route_name"],
+            dtype=self.vectorizer.dtype,
         )
 
         aggregate_request = self._build_aggregate_request(

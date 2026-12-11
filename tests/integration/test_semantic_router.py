@@ -372,52 +372,26 @@ def test_bad_connection_info(routes, redis_test_name):
         )
 
 
-def test_different_vector_dtypes(client, redis_url, routes, redis_test_name):
+@pytest.mark.parametrize("dtype", ["bfloat16", "float16", "float32", "float64"])
+async def test_different_vector_dtypes(
+    client, redis_url, routes, redis_test_name, dtype
+):
     skip_if_no_redis_search(client)
-    routers = []
+    router = SemanticRouter(
+        name=redis_test_name(f"{dtype}_router"),
+        routes=routes,
+        dtype=dtype,
+        redis_url=redis_url,
+    )
     try:
-        bfloat_router = SemanticRouter(
-            name=redis_test_name("bfloat_router"),
-            routes=routes,
-            dtype="bfloat16",
-            redis_url=redis_url,
-        )
-        routers.append(bfloat_router)
-
-        float16_router = SemanticRouter(
-            name=redis_test_name("float16_router"),
-            routes=routes,
-            dtype="float16",
-            redis_url=redis_url,
-        )
-        routers.append(float16_router)
-
-        float32_router = SemanticRouter(
-            name=redis_test_name("float32_router"),
-            routes=routes,
-            dtype="float32",
-            redis_url=redis_url,
-        )
-        routers.append(float32_router)
-
-        float64_router = SemanticRouter(
-            name=redis_test_name("float64_router"),
-            routes=routes,
-            dtype="float64",
-            redis_url=redis_url,
-        )
-        routers.append(float64_router)
-
-        for router in routers:
-            assert len(router.route_many("hello", max_k=5)) == 1
-    except:
-        pytest.skip("Not using a late enough version of Redis")
+        # The query vector must be packed in the index's dtype, or Redis
+        # rejects it with a blob-size mismatch.
+        assert [m.name for m in router.route_many("hello", max_k=5)] == ["greeting"]
+        matches = await router.aroute_many("hello", max_k=5)
+        assert [m.name for m in matches] == ["greeting"]
     finally:
-        for router in routers:
-            with suppress(Exception):
-                router.clear()
-            with suppress(Exception):
-                router.delete()
+        router.delete()
+        await router.adisconnect()
 
 
 def test_bad_dtype_connecting_to_exiting_router(
