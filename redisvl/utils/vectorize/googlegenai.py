@@ -1,3 +1,4 @@
+import json
 import logging
 import mimetypes
 import os
@@ -75,6 +76,13 @@ def _is_retryable(error: BaseException) -> bool:
         # Rejected credentials, unless google-auth marks the failure (say, a
         # token endpoint returning 503) as temporary.
         return getattr(error, "retryable", False)
+    if isinstance(error, ValueError) and not isinstance(error, OSError):
+        # google-genai raises ValueError for a request it won't send to this
+        # backend, which fails the same way on every retry. A truncated or
+        # garbled response body that fails to decode can succeed on retry,
+        # though. Connection failures (OSError) stay retried even when they
+        # are ValueErrors too, as aiohttp's certificate error is.
+        return isinstance(error, (json.JSONDecodeError, UnicodeDecodeError))
     return True
 
 
