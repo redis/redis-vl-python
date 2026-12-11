@@ -420,15 +420,6 @@ def _has_missing_field_payload(
     return False
 
 
-def _get_vector_distance_metric(
-    query: BaseVectorQuery, schema: IndexSchema
-) -> VectorDistanceMetric:
-    """Look up the vector field's distance metric from the index schema."""
-    return VectorDistanceMetric(
-        schema.fields[query._vector_field_name].attrs.distance_metric.upper()  # type: ignore[union-attr]
-    )
-
-
 def _prepare_query_params(query: BaseQuery, schema: IndexSchema) -> dict[str, Any]:
     """Return query params with metric-aware range threshold denormalization.
 
@@ -442,19 +433,15 @@ def _prepare_query_params(query: BaseQuery, schema: IndexSchema) -> dict[str, An
         and query._normalized_distance_threshold is not None
     ):
         field = schema.fields.get(query._vector_field_name)
-        if (
-            field is not None
-            and getattr(field.attrs, "distance_metric", None) is not None
-        ):
-            dist_metric = _get_vector_distance_metric(query, schema)
-            denorm_fn = VECTOR_DENORM_MAP[dist_metric.value]
-            if denorm_fn is not None:
-                params = {
-                    **params,
-                    query.DISTANCE_THRESHOLD_PARAM: denorm_fn(
-                        query._normalized_distance_threshold
-                    ),
-                }
+        metric = getattr(getattr(field, "attrs", None), "distance_metric", None)
+        denorm_fn = VECTOR_DENORM_MAP[metric.upper()] if metric is not None else None
+        if denorm_fn is not None:
+            params = {
+                **params,
+                query.DISTANCE_THRESHOLD_PARAM: denorm_fn(
+                    query._normalized_distance_threshold
+                ),
+            }
     return params
 
 
@@ -510,7 +497,9 @@ def process_results(
     )
 
     if (isinstance(query, BaseVectorQuery)) and query._normalize_vector_distance:
-        dist_metric = _get_vector_distance_metric(query, schema)
+        dist_metric = VectorDistanceMetric(
+            schema.fields[query._vector_field_name].attrs.distance_metric.upper()  # type: ignore
+        )
         if dist_metric == VectorDistanceMetric.IP:
             warnings.warn(
                 "Attempting to normalize inner product distance metric. Use cosine distance instead which is normalized inner product by definition."

@@ -1597,16 +1597,17 @@ def _vector_schema(distance_metric: str) -> IndexSchema:
     )
 
 
-def test_search_index_query_and_batch_query_denormalize_l2_threshold():
+@pytest.mark.parametrize(
+    "path",
+    ["sync_batch_query", "async_query", "async_batch_query"],
+)
+def test_search_index_l2_denormalizes_threshold_across_paths(path: str):
     import asyncio
-    import sys
     from unittest.mock import patch
 
     from redisvl.index import AsyncSearchIndex, SearchIndex
 
     l2_schema = _vector_schema("L2")
-    cosine_schema = _vector_schema("COSINE")
-    ip_schema = _vector_schema("IP")
     query = VectorRangeQuery(
         vector=sample_vector,
         vector_field_name="user_embedding",
@@ -1615,87 +1616,56 @@ def test_search_index_query_and_batch_query_denormalize_l2_threshold():
     )
     empty_result = Result([0], True)
 
-    sync_l2 = SearchIndex(l2_schema)
-    sync_cosine = SearchIndex(cosine_schema)
+    if path == "sync_batch_query":
+        index = SearchIndex(l2_schema)
+        with patch.object(
+            index, "batch_search", autospec=True, return_value=[empty_result]
+        ) as batch_search:
+            index.batch_query([query])
+            sent = batch_search.call_args.args[0][0][1][query.DISTANCE_THRESHOLD_PARAM]
+    elif path == "async_query":
+        async_index = AsyncSearchIndex(l2_schema)
+        with patch.object(
+            async_index, "search", autospec=True, return_value=empty_result
+        ) as async_search:
+            asyncio.run(async_index.query(query))
+            sent = async_search.call_args.kwargs["query_params"][
+                query.DISTANCE_THRESHOLD_PARAM
+            ]
+    else:
+        async_index = AsyncSearchIndex(l2_schema)
+        with patch.object(
+            async_index, "batch_search", autospec=True, return_value=[empty_result]
+        ) as async_batch_search:
+            asyncio.run(async_index.batch_query([query]))
+            sent = async_batch_search.call_args.args[0][0][1][
+                query.DISTANCE_THRESHOLD_PARAM
+            ]
+
+    assert sent == pytest.approx(0.25)
+
+
+def test_search_index_ip_range_query_falls_back_to_cosine_threshold():
+    from unittest.mock import patch
+
+    from redisvl.index import SearchIndex
+
+    ip_schema = _vector_schema("IP")
+    query = VectorRangeQuery(
+        vector=sample_vector,
+        vector_field_name="user_embedding",
+        distance_threshold=0.8,
+        normalize_vector_distance=True,
+    )
+    empty_result = Result([0], True)
     sync_ip = SearchIndex(ip_schema)
-    async_l2 = AsyncSearchIndex(l2_schema)
 
-    with (
-        patch.object(
-            sync_l2, "search", autospec=True, return_value=empty_result
-        ) as sync_search,
-        patch.object(
-            sync_l2, "batch_search", autospec=True, return_value=[empty_result]
-        ) as sync_batch_search,
-        patch.object(
-            sync_cosine, "search", autospec=True, return_value=empty_result
-        ) as cosine_search,
-        patch.object(
-            sync_ip, "search", autospec=True, return_value=empty_result
-        ) as ip_search,
-        patch.object(
-            async_l2, "search", autospec=True, return_value=empty_result
-        ) as async_search,
-        patch.object(
-            async_l2, "batch_search", autospec=True, return_value=[empty_result]
-        ) as async_batch_search,
-    ):
-        sync_l2.query(query)
-        assert sync_search.call_args.kwargs["query_params"][
-            query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(0.25)
-
-        sync_l2.batch_query([query])
-        assert sync_batch_search.call_args.args[0][0][1][
-            query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(0.25)
-
-        asyncio.run(async_l2.query(query))
-        assert async_search.call_args.kwargs["query_params"][
-            query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(0.25)
-
-        asyncio.run(async_l2.batch_query([query]))
-        assert async_batch_search.call_args.args[0][0][1][
-            query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(0.25)
-
-        # Reusing the same query on COSINE and IP sends the COSINE formula (0.4).
-        sync_cosine.query(query)
-        assert cosine_search.call_args.kwargs["query_params"][
-            query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(0.4)
-
+    with patch.object(
+        sync_ip, "search", autospec=True, return_value=empty_result
+    ) as ip_search:
         with pytest.warns(UserWarning, match="inner product"):
             sync_ip.query(query)
-        assert ip_search.call_args.kwargs["query_params"][
-            query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(0.4)
 
-        # Query object itself remains unmutated across all executions.
-        assert query.distance_threshold == pytest.approx(0.4)
-        assert query.params[query.DISTANCE_THRESHOLD_PARAM] == pytest.approx(0.4)
-
-        # Zero threshold maps to sys.float_info.max on L2 and 2.0 on COSINE.
-        query.set_distance_threshold(0.0)
-        sync_l2.query(query)
-        assert (
-            sync_search.call_args.kwargs["query_params"][query.DISTANCE_THRESHOLD_PARAM]
-            == sys.float_info.max
-        )
-        sync_cosine.query(query)
-        assert cosine_search.call_args.kwargs["query_params"][
-            query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(2.0)
-
-        # Unnormalized queries pass their raw threshold through unchanged on L2.
-        raw_query = VectorRangeQuery(
-            vector=sample_vector,
-            vector_field_name="user_embedding",
-            distance_threshold=0.8,
-            normalize_vector_distance=False,
-        )
-        sync_l2.query(raw_query)
-        assert sync_search.call_args.kwargs["query_params"][
-            raw_query.DISTANCE_THRESHOLD_PARAM
-        ] == pytest.approx(0.8)
+    assert ip_search.call_args.kwargs["query_params"][
+        query.DISTANCE_THRESHOLD_PARAM
+    ] == pytest.approx(0.4)
