@@ -1041,6 +1041,48 @@ def test_range_query_normalize_cosine_distance(index, normalized_range_query):
         assert 0 <= float(r["vector_distance"]) <= 1
 
 
+@pytest.mark.parametrize(
+    ("threshold", "vector"),
+    [
+        (0.9, [0.1, 0.1, 0.5]),
+        # All sample_data vectors are farther than L2 distance 2.0 from [10, 10, 10],
+        # so threshold=0.0 requires sys.float_info.max rather than the COSINE radius 2.0.
+        (0.0, [10.0, 10.0, 10.0]),
+    ],
+)
+def test_range_query_normalize_matches_scored_docs(index, L2_index, threshold, vector):
+    """Normalized VectorRangeQuery returns exactly the docs scoring >= threshold
+    for both COSINE and L2 indexes, and can be reused across both without mutation."""
+    range_query = VectorRangeQuery(
+        vector=vector,
+        vector_field_name="user_embedding",
+        normalize_vector_distance=True,
+        return_score=True,
+        return_fields=["user"],
+        distance_threshold=threshold,
+    )
+    all_query = VectorQuery(
+        vector=vector,
+        vector_field_name="user_embedding",
+        normalize_vector_distance=True,
+        return_score=True,
+        return_fields=["user"],
+        num_results=100,
+    )
+
+    for idx in (L2_index, index):
+        all_docs = idx.query(all_query)
+        expected_ids = {
+            doc["id"] for doc in all_docs if float(doc["vector_distance"]) >= threshold
+        }
+        assert expected_ids
+        range_docs = idx.query(range_query)
+        actual_ids = {doc["id"] for doc in range_docs}
+        assert actual_ids == expected_ids
+        for doc in range_docs:
+            assert float(doc["vector_distance"]) >= threshold
+
+
 def test_range_query_normalize_bad_input(index):
     with pytest.raises(ValueError):
         VectorRangeQuery(

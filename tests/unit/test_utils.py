@@ -17,12 +17,14 @@ from redisvl.utils.utils import (
     LoopLocal,
     assert_no_warnings,
     denorm_cosine_distance,
+    denorm_l2_distance,
     deprecated_argument,
     deprecated_class,
     deprecated_function,
     lazy_import,
     match_pattern,
     norm_cosine_distance,
+    norm_l2_distance,
     validate_distance_threshold,
 )
 
@@ -46,6 +48,28 @@ def test_denorm_cosine_distance():
     input = 0
     expected = 2
     assert denorm_cosine_distance(input) == expected
+
+
+@pytest.mark.parametrize(
+    ("score", "expected"),
+    [
+        (1.0, 0.0),
+        (0.8, 0.25),
+        (0.5, 1.0),
+        (0.0, sys.float_info.max),
+        # Overflowing subnormal and negative inputs clamp to max finite float.
+        (1e-310, sys.float_info.max),
+        (-0.1, sys.float_info.max),
+        (1.5, 0.0),
+    ],
+)
+def test_denorm_l2_distance(score, expected):
+    assert denorm_l2_distance(score) == pytest.approx(expected)
+
+
+def test_norm_denorm_l2():
+    for score in (0.1, 0.3, 0.8, 0.9, 1.0):
+        assert norm_l2_distance(denorm_l2_distance(score)) == pytest.approx(score)
 
 
 @pytest.mark.parametrize(

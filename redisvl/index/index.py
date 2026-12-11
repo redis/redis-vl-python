@@ -30,7 +30,7 @@ from redis.cluster import RedisCluster
 from redis.exceptions import RedisClusterException
 
 from redisvl.query.hybrid import HybridQuery
-from redisvl.query.query import VectorQuery
+from redisvl.query.query import VectorQuery, VectorRangeQuery
 from redisvl.query.sql import SQLQuery
 from redisvl.redis.utils import (
     _keys_share_hash_tag,
@@ -91,6 +91,7 @@ from redisvl.redis.connection import (
 from redisvl.redis.constants import SVS_MIN_REDIS_VERSION
 from redisvl.schema import IndexSchema, StorageType
 from redisvl.schema.fields import (
+    VECTOR_DENORM_MAP,
     VECTOR_NORM_MAP,
     SVSVectorField,
     VectorDistanceMetric,
@@ -417,6 +418,31 @@ def _has_missing_field_payload(
     ):
         return query.DISTANCE_ID not in doc_dict
     return False
+
+
+def _prepare_query_params(query: BaseQuery, schema: IndexSchema) -> dict[str, Any]:
+    """Return query params with metric-aware range threshold denormalization.
+
+    Leaves ``query`` and its stored threshold untouched so a query instance can
+    be reused across indexes with different distance metrics.
+    """
+    params = query.params
+    if (
+        isinstance(query, VectorRangeQuery)
+        and query._normalize_vector_distance
+        and query._normalized_distance_threshold is not None
+    ):
+        field = schema.fields.get(query._vector_field_name)
+        metric = getattr(getattr(field, "attrs", None), "distance_metric", None)
+        denorm_fn = VECTOR_DENORM_MAP[metric.upper()] if metric is not None else None
+        if denorm_fn is not None:
+            params = {
+                **params,
+                query.DISTANCE_THRESHOLD_PARAM: denorm_fn(
+                    query._normalized_distance_threshold
+                ),
+            }
+    return params
 
 
 def process_results(
@@ -2211,7 +2237,11 @@ class SearchIndex(BaseSearchIndex):
     ) -> list[list[dict[str, Any]]]:
         """Execute a batch of queries and process results."""
         results = self.batch_search(
-            [(query.query, query.params) for query in queries], batch_size=batch_size
+            [
+                (query.query, _prepare_query_params(query, self.schema))
+                for query in queries
+            ],
+            batch_size=batch_size,
         )
         all_parsed = []
         for query, batch_results in zip(queries, results):
@@ -2228,7 +2258,9 @@ class SearchIndex(BaseSearchIndex):
             self._validate_query(query)
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
-        results = self.search(query.query, query_params=query.params)
+        results = self.search(
+            query.query, query_params=_prepare_query_params(query, self.schema)
+        )
         return process_results(results, query=query, schema=self.schema)
 
     def query(
@@ -3561,7 +3593,11 @@ class AsyncSearchIndex(BaseSearchIndex):
     ) -> list[list[dict[str, Any]]]:
         """Asynchronously execute a batch of queries and process results."""
         results = await self.batch_search(
-            [(query.query, query.params) for query in queries], batch_size=batch_size
+            [
+                (query.query, _prepare_query_params(query, self.schema))
+                for query in queries
+            ],
+            batch_size=batch_size,
         )
         all_parsed = []
         for query, batch_results in zip(queries, results):
@@ -3583,7 +3619,9 @@ class AsyncSearchIndex(BaseSearchIndex):
             self._validate_query(query)
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
-        results = await self.search(query.query, query_params=query.params)
+        results = await self.search(
+            query.query, query_params=_prepare_query_params(query, self.schema)
+        )
         return process_results(results, query=query, schema=self.schema)
 
     async def _sql_query(self, sql_query: SQLQuery) -> list[dict[str, Any]]:
