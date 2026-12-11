@@ -1,9 +1,22 @@
+import warnings
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from redisvl.redis.connection import RedisConnectionFactory
+from redisvl.redis.connection import RedisConnectionFactory, make_lib_name
 from redisvl.utils.utils import assert_no_warnings
+
+
+def _handshake_name(kwargs):
+    """The LIB-NAME a connection built from these kwargs sends on connect.
+
+    redis-py 7.2+ takes a DriverInfo, so lib_name must not be passed there
+    (8.1 deprecates it); older redis-py only has lib_name.
+    """
+    if "driver_info" in kwargs:
+        assert "lib_name" not in kwargs
+        return kwargs["driver_info"].formatted_name
+    return kwargs["lib_name"]
 
 
 def test_sync_connection_defaults_to_resp2():
@@ -55,7 +68,9 @@ async def test_async_connection_defaults_to_resp2():
     ) as from_url:
         await RedisConnectionFactory._get_aredis_connection("redis://localhost:6379")
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=2)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 2
 
 
 @pytest.mark.asyncio
@@ -69,7 +84,9 @@ async def test_async_connection_preserves_explicit_protocol():
             "redis://localhost:6379", protocol=3
         )
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=3)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 3
 
 
 def test_deprecated_async_connection_defaults_to_resp2():
@@ -79,7 +96,9 @@ def test_deprecated_async_connection_defaults_to_resp2():
     ):
         RedisConnectionFactory.get_async_redis_connection("redis://localhost:6379")
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=2)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 2
 
 
 def test_deprecated_async_connection_preserves_explicit_protocol():
@@ -91,7 +110,9 @@ def test_deprecated_async_connection_preserves_explicit_protocol():
             "redis://localhost:6379", protocol=3
         )
 
-    from_url.assert_called_once_with("redis://localhost:6379", protocol=3)
+    from_url.assert_called_once()
+    assert from_url.call_args.args == ("redis://localhost:6379",)
+    assert from_url.call_args.kwargs["protocol"] == 3
 
 
 def test_async_cluster_connection_defaults_to_resp2():
@@ -134,10 +155,11 @@ async def test_aredis_connection_emits_no_warning_on_the_modern_spelling():
     [
         RedisConnectionFactory.get_redis_connection,
         RedisConnectionFactory.get_async_redis_connection,
+        RedisConnectionFactory.build_async_redis_client,
         RedisConnectionFactory.get_redis_cluster_connection,
         RedisConnectionFactory.get_async_redis_cluster_connection,
     ],
-    ids=["sync", "async", "sync-cluster", "async-cluster"],
+    ids=["sync", "async", "async-build", "sync-cluster", "async-cluster"],
 )
 def test_factories_reject_the_removed_url_keyword(factory):
     """url= now names its replacement instead of failing obscurely.
@@ -149,8 +171,12 @@ def test_factories_reject_the_removed_url_keyword(factory):
     A Redis URL routinely embeds a password, so this also pins that the
     message names the keyword without echoing the value.
     """
-    with pytest.raises(TypeError) as excinfo:
-        factory(url="redis://user:s3cr3t-do-not-log@x:6379")
+    with warnings.catch_warnings():
+        # Rejected before get_async_redis_connection's notice, so a stale
+        # keyword raises without also warning.
+        warnings.simplefilter("error")
+        with pytest.raises(TypeError) as excinfo:
+            factory(url="redis://user:s3cr3t-do-not-log@x:6379")
 
     message = str(excinfo.value)
     assert "url" in message and "redis_url" in message
@@ -183,3 +209,158 @@ def test_get_async_redis_connection_still_warns_about_becoming_async():
             RedisConnectionFactory.get_async_redis_connection(
                 redis_url="redis://localhost:6379"
             )
+
+
+@pytest.mark.parametrize(
+    "url, extra_kwargs, expected_url",
+    [
+        ("redis://h1:7001,h2:7002", {}, "redis://h1:7001,h2:7002"),
+        (
+            "redis://h1:7001?cluster=true&db=0",
+            {"cluster": True},
+            "redis://h1:7001?db=0",
+        ),
+    ],
+    ids=["comma-in-host-list", "cluster-flag-stripped-other-params-kept"],
+)
+def test_build_async_redis_client_routes_cluster_urls_to_the_cluster_client(
+    url, extra_kwargs, expected_url
+):
+    with (
+        patch("redisvl.redis.connection.AsyncRedisCluster.from_url") as cluster,
+        patch("redisvl.redis.connection.AsyncRedis.from_url") as standalone,
+        warnings.catch_warnings(),
+    ):
+        warnings.simplefilter("error")
+        RedisConnectionFactory.build_async_redis_client(url, **extra_kwargs)
+
+    standalone.assert_not_called()
+    cluster.assert_called_once()
+    assert cluster.call_args.args == (expected_url,)
+    assert cluster.call_args.kwargs["protocol"] == 2
+
+
+def test_build_async_redis_client_requires_a_url_or_env_var(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    with pytest.raises(ValueError):
+        RedisConnectionFactory.build_async_redis_client()
+
+
+def test_build_async_redis_client_sends_lib_name_through_the_handshake():
+    """Every connection reports the wrapper, and redis-py 8.1+ does not warn.
+
+    lib_name becomes the composed RedisVL name, passed as a DriverInfo where
+    redis-py has one rather than as its deprecated lib_name keyword.
+    """
+    with patch("redisvl.redis.connection.AsyncRedis.from_url") as from_url:
+        RedisConnectionFactory.build_async_redis_client(
+            "redis://localhost:6379", lib_name="mylib_v1.0"
+        )
+
+    assert _handshake_name(from_url.call_args.kwargs) == make_lib_name("mylib_v1.0")
+
+
+def test_get_async_redis_connection_warning_names_the_replacement():
+    """Attributed to the caller, and tells them how to stay synchronous."""
+    with (
+        patch("redisvl.redis.connection.AsyncRedis.from_url"),
+        pytest.warns(DeprecationWarning) as record,
+    ):
+        RedisConnectionFactory.get_async_redis_connection("redis://localhost:6379")
+
+    assert "RedisConnectionFactory.build_async_redis_client" in str(record[0].message)
+    assert record[0].filename == __file__
+
+
+@pytest.mark.parametrize(
+    "url, extra_kwargs, expected_class",
+    [
+        ("redis://localhost:6379", {}, "AsyncRedis"),
+        ("redis://localhost:7001", {"cluster": True}, "AsyncRedisCluster"),
+        ("redis+sentinel://localhost:26379/mymaster", {}, "AsyncRedis"),
+    ],
+    ids=["standalone", "cluster-keyword", "sentinel"],
+)
+def test_build_async_redis_client_constructs_every_client_kind_unmocked(
+    url, extra_kwargs, expected_class
+):
+    """Real constructors, no server: each client class accepts the identity
+    keyword it is given on the installed redis-py.
+
+    redis-py 7.2-7.4 take driver_info on AsyncRedis and on connections but
+    not on AsyncRedisCluster, so a single choice for all of them breaks one.
+    """
+    from redis.asyncio import Redis as AsyncRedis
+    from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
+
+    classes = {"AsyncRedis": AsyncRedis, "AsyncRedisCluster": AsyncRedisCluster}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        client = RedisConnectionFactory.build_async_redis_client(
+            url, lib_name="mylib_v1.0", **extra_kwargs
+        )
+
+    assert isinstance(client, classes[expected_class])
+    if isinstance(client, AsyncRedis):
+        assert _handshake_name(
+            client.connection_pool.connection_kwargs
+        ) == make_lib_name("mylib_v1.0")
+
+
+_AS_REDIS_PY_DOES = object()
+
+
+def _sent_lib_version(connection_kwargs_or_connection):
+    """The LIB-VER a connection will send, on any supported redis-py."""
+    obj = connection_kwargs_or_connection
+    get = obj.get if isinstance(obj, dict) else lambda k, d=None: getattr(obj, k, d)
+    driver_info = get("driver_info")
+    if driver_info is not None:
+        return driver_info.lib_version
+    return get("lib_version")
+
+
+@pytest.mark.parametrize(
+    "url, extra_kwargs, expected",
+    [
+        ("redis://localhost:6379", {"lib_version": "custom"}, "custom"),
+        # redis-py 8.1 sends no LIB-VER for None; 7.2-7.4 send their own.
+        ("redis://localhost:6379", {"lib_version": None}, _AS_REDIS_PY_DOES),
+        (
+            "redis://localhost:6379?lib_version=from-url",
+            {"lib_version": "kw"},
+            "from-url",
+        ),
+        (
+            "redis+sentinel://localhost:26379/mymaster",
+            {"lib_version": "custom"},
+            "custom",
+        ),
+        (
+            "redis://localhost:7001",
+            {"cluster": True, "lib_version": "custom"},
+            "custom",
+        ),
+    ],
+    ids=["keyword", "none", "url-wins", "sentinel", "cluster"],
+)
+def test_an_explicit_lib_version_survives_the_handshake_identity(
+    url, extra_kwargs, expected
+):
+    """The composed name must not replace the caller's lib_version: a
+    generated DriverInfo would otherwise send redis-py's own version."""
+    with warnings.catch_warnings():
+        # redis-py 8.1 deprecates the lib_version keyword itself.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        client = RedisConnectionFactory.build_async_redis_client(
+            url, lib_name="mylib_v1.0", **extra_kwargs
+        )
+        pool = getattr(client, "connection_pool", None)
+        target = pool.make_connection() if pool else client.connection_kwargs
+        if expected is _AS_REDIS_PY_DOES:
+            from redis.asyncio import Redis as AsyncRedis
+
+            plain = AsyncRedis.from_url(url, **extra_kwargs)
+            expected = _sent_lib_version(plain.connection_pool.make_connection())
+
+    assert _sent_lib_version(target) == expected
