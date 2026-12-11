@@ -22,6 +22,14 @@ LangCacheSemanticCache
 
 .. currentmodule:: redisvl.extensions.cache.llm
 
+.. note::
+    ``LangCacheSemanticCache`` is **deprecated**. The Redis LangCache service is
+    approaching end of life, and this class will be removed in a future
+    release. For a managed replacement, use `Redis Iris Playbooks
+    <https://redis.io/agent-playbooks/>`_ through the `redis-iris
+    <https://pypi.org/project/redis-iris/>`_ SDK. To run the cache yourself,
+    use :class:`SemanticCache` with a Redis 8 database.
+
 .. autoclass:: LangCacheSemanticCache
    :show-inheritance:
    :members:
