@@ -1,6 +1,7 @@
 import inspect
 import os
 from collections.abc import Mapping
+from itertools import zip_longest
 from typing import Any, TypeVar, overload
 from urllib.parse import unquote, unquote_plus, urlparse
 from warnings import warn
@@ -159,21 +160,12 @@ def is_version_gte(version1: str, version2: str) -> bool:
     Returns:
         bool: True if version1 >= version2, False otherwise.
     """
-    v1_parts = list(map(int, version1.split(".")))
-    v2_parts = list(map(int, version2.split(".")))
-
-    for v1, v2 in zip(v1_parts, v2_parts):
-        if v1 < v2:
-            return False
-        elif v1 > v2:
-            return True
-
-    # If the versions are equal so far, compare the lengths of the version parts
-    if len(v1_parts) < len(v2_parts):
-        return False
-    elif len(v1_parts) > len(v2_parts):
-        return True
-
+    v1_parts = [int(part) for part in version1.split(".")]
+    v2_parts = [int(part) for part in version2.split(".")]
+    # Missing trailing parts count as zero, so "8.2" equals "8.2.0".
+    for v1, v2 in zip_longest(v1_parts, v2_parts, fillvalue=0):
+        if v1 != v2:
+            return v1 > v2
     return True
 
 

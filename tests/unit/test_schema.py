@@ -106,6 +106,14 @@ def test_generate_fields():
         assert field["path"] == None
 
 
+def test_generate_fields_non_strict_skips_uninferrable_value_with_warning(caplog):
+    index_schema = IndexSchema.from_dict({"index": {"name": "test"}})
+    with caplog.at_level("WARNING", logger="redisvl.schema.schema"):
+        generated_fields = index_schema.generate_fields({"name": "John", "meta": None})
+    assert [field["name"] for field in generated_fields] == ["name"]
+    assert "Error inferring field type for meta" in caplog.text
+
+
 def test_to_dict():
     """Test schema to dict serialization."""
     index_schema = create_sample_index_schema()
