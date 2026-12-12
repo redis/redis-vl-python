@@ -425,6 +425,7 @@ class BaseVectorQuery:
     SEARCH_BUFFER_CAPACITY: str = "SEARCH_BUFFER_CAPACITY"
     SEARCH_BUFFER_CAPACITY_PARAM: str = "SEARCH_BUFFER_CAPACITY"
 
+    _vector_field_name: str
     _normalize_vector_distance: bool = False
 
 
@@ -919,8 +920,13 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
                 IP (inner product), and COSINE. By default, L2 distance returns an unbounded value.
                 COSINE distance returns a value between 0 and 2. IP returns a value determined by
                 the magnitude of the vector. Setting this flag to true converts COSINE and L2 distance
-                to a similarity score between 0 and 1. Note: setting this flag to true for IP will
-                throw a warning since by definition COSINE similarity is normalized IP.
+                to a similarity score between 0 and 1, and converts ``distance_threshold`` from a
+                ``[0, 1]`` similarity score using the index's COSINE or L2 metric when run through
+                ``SearchIndex`` or ``AsyncSearchIndex`` (``query``, ``batch_query``, or ``paginate``).
+                Calling ``search(q.query, q.params)`` directly does not know the schema metric, so
+                ``params`` alone uses the COSINE formula. Note: setting this flag to true for IP
+                emits a warning and keeps the COSINE fallback threshold, since by definition COSINE
+                similarity is normalized IP.
 
         Raises:
             TypeError: If filter_expression is not of type redisvl.query.FilterExpression
@@ -934,6 +940,7 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
         self._dtype = dtype
         self._num_results = num_results
         self._distance_threshold: float = 0.2  # Initialize with default
+        self._normalized_distance_threshold: float | None = None
         self._epsilon: float | None = None
         self._search_window_size: int | None = None
         self._use_search_history: str | None = None
@@ -987,6 +994,11 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     def set_distance_threshold(self, distance_threshold: float):
         """Set the distance threshold for the query.
 
+        When ``normalize_vector_distance`` is True, pass a similarity score in
+        ``[0, 1]``; ``SearchIndex`` and ``AsyncSearchIndex`` (``query``,
+        ``batch_query``, and ``paginate``) convert it using the index's COSINE or
+        L2 metric, while ``params`` alone uses the COSINE formula.
+
         Args:
             distance_threshold (float): Vector distance threshold.
 
@@ -1005,8 +1017,12 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
                     "distance_threshold must be between 0 and 1 when normalize_vector_distance is set to True"
                 )
 
-            # User sets normalized value 0-1 denormalize for use in DB
+            self._normalized_distance_threshold = distance_threshold
+            # Keep cosine denormalization for direct query.params callers;
+            # SearchIndex/AsyncSearchIndex apply metric-aware conversion at query time.
             distance_threshold = denorm_cosine_distance(distance_threshold)
+        else:
+            self._normalized_distance_threshold = None
         self._distance_threshold = distance_threshold
 
         # Invalidate the query string

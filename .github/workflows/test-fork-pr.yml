@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  checks: write
-  pull-requests: read
 
 # No `concurrency` block: cancelling a run would leave the check run created
 # below stuck at in_progress on the fork PR.
@@ -24,13 +22,16 @@ jobs:
   setup:
     name: Validate PR
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       head_sha: ${{ steps.pr-info.outputs.head_sha }}
       head_repo: ${{ steps.pr-info.outputs.head_repo }}
     steps:
       - name: Get PR information
         id: pr-info
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const pr = await github.rest.pulls.get({
@@ -64,6 +65,10 @@ jobs:
     name: Service Tests
     runs-on: ubuntu-24.04
     needs: setup
+    # Only this job reports to the fork PR, through a check run.
+    permissions:
+      contents: read
+      checks: write
     # This job runs fork code on the dispatching ref (main), and a cache saved
     # here would be restored by every later run on main and by every PR.
     # `read` gives the job a cache token that can restore but not save, so
@@ -72,21 +77,23 @@ jobs:
     steps:
       - name: Create check run
         id: check
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          HEAD_SHA: ${{ needs.setup.outputs.head_sha }}
         with:
           script: |
             const check = await github.rest.checks.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
               name: 'Fork PR - Service Tests',
-              head_sha: '${{ needs.setup.outputs.head_sha }}',
+              head_sha: process.env.HEAD_SHA,
               status: 'in_progress',
               started_at: new Date().toISOString()
             });
             core.setOutput('check_id', check.data.id);
 
       - name: Check out fork PR code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.setup.outputs.head_repo }}
           ref: ${{ needs.setup.outputs.head_sha }}
@@ -98,14 +105,14 @@ jobs:
       # action from this repository rather than from the fork checkout, so
       # the fork cannot edit away `save-cache: "false"`.
       - name: Check out trusted actions
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: trusted-actions
           sparse-checkout: .github/actions
           persist-credentials: false
 
       - name: Run service tests
-        uses: ./trusted-actions/.github/actions/run-service-tests
+        uses: ./trusted-actions/.github/actions/run-service-tests  # zizmor: ignore[self-repository] -- `$/` would do, but actionlint 1.7.12 rejects it
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           uv-version: ${{ env.UV_VERSION }}
@@ -136,13 +143,16 @@ jobs:
 
       - name: Update check run (success)
         if: success()
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CHECK_ID: ${{ steps.check.outputs.check_id }}
+          HEAD_SHA: ${{ needs.setup.outputs.head_sha }}
         with:
           script: |
             await github.rest.checks.update({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              check_run_id: ${{ steps.check.outputs.check_id }},
+              check_run_id: Number(process.env.CHECK_ID),
               status: 'completed',
               conclusion: 'success',
               completed_at: new Date().toISOString(),
@@ -155,13 +165,16 @@ jobs:
 
       - name: Update check run (failure)
         if: failure()
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CHECK_ID: ${{ steps.check.outputs.check_id }}
+          HEAD_SHA: ${{ needs.setup.outputs.head_sha }}
         with:
           script: |
             await github.rest.checks.update({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              check_run_id: ${{ steps.check.outputs.check_id }},
+              check_run_id: Number(process.env.CHECK_ID),
               status: 'completed',
               conclusion: 'failure',
               completed_at: new Date().toISOString(),
@@ -169,6 +182,6 @@ jobs:
               output: {
                 title: 'Service Tests Failed',
                 summary: `The service tests failed for PR #${{ inputs.pr_number }}. Click "Details" to view the full test output and logs.`,
-                text: `**Workflow Run:** [View Details](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})\n\n**PR:** #${{ inputs.pr_number }}\n**Commit:** ${{ needs.setup.outputs.head_sha }}`
+                text: `**Workflow Run:** [View Details](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})\n\n**PR:** #${{ inputs.pr_number }}\n**Commit:** ${process.env.HEAD_SHA}`
               }
             });

@@ -5,10 +5,10 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
+# Jobs default to read. `build-and-publish` adds `id-token` for PyPI, and
+# `release` writes with the GitHub App token, not GITHUB_TOKEN.
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: publish-release-${{ github.ref }}
@@ -25,6 +25,9 @@ jobs:
   gate:
     name: Gate on merged PR label
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
 
     # Prevent infinite loops from the bot's "chore(release)" commit.
     if: github.actor != 'applied-ai-releases[bot]'
@@ -36,7 +39,7 @@ jobs:
     steps:
       - name: Find merged PR for this commit and check labels
         id: find_pr
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const owner = context.repo.owner;
@@ -97,18 +100,19 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: ${{ env.UV_VERSION }}
           # No cache: a release job must not run anything restored from the
@@ -133,23 +137,33 @@ jobs:
     steps:
       - name: Generate GitHub App token
         id: app_token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: 2959093
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # Only this repository, and only what `auto` and the push need:
+          # push the bump commit and tag (contents), create the release and
+          # labels, and comment on the released PR and its issues.
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
 
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
           fetch-tags: true
           token: ${{ steps.app_token.outputs.token }}
+          # Kept: the version-bump commit and the release tag are pushed
+          # with the App token that this step writes into .git/config.
+          persist-credentials: true
 
       - name: Download and install auto
         run: |
-          curl -L https://github.com/intuit/auto/releases/download/v${{ env.AUTO_VERSION }}/auto-linux.gz -o auto-linux.gz
+          curl -L "https://github.com/intuit/auto/releases/download/v${AUTO_VERSION}/auto-linux.gz" -o auto-linux.gz
           gunzip auto-linux.gz
           chmod +x auto-linux
           sudo mv auto-linux /usr/local/bin/auto
@@ -186,12 +200,12 @@ jobs:
       # Only the bump needs uv. Kept after the `auto` calls, which resolve the
       # release version today without the env setup-python/setup-uv export.
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: ${{ env.UV_VERSION }}
           # No cache: a release job must not run anything restored from the
@@ -201,9 +215,10 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Apply release version to pyproject.toml and uv.lock
+        env:
+          VERSION: ${{ steps.latest_release.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.latest_release.outputs.version }}"
           sed -i "s/^version = \".*\"$/version = \"${VERSION}\"/" pyproject.toml
           # uv.lock carries the project's own version. Edit that one field rather
           # than running `uv lock`, which re-serializes the whole file.
@@ -212,9 +227,10 @@ jobs:
           grep -A1 '^name = "redisvl"$' uv.lock
 
       - name: Verify the version bump
+        env:
+          VERSION: ${{ steps.latest_release.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.latest_release.outputs.version }}"
 
           fail() { echo "::error::$1"; exit 1; }
 
@@ -242,6 +258,7 @@ jobs:
       - name: Commit and push version bump
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          VERSION: ${{ steps.latest_release.outputs.version }}
         run: |
           set -euo pipefail
           if git diff --quiet -- pyproject.toml uv.lock; then
@@ -251,7 +268,7 @@ jobs:
             git config user.email "${RELEASE_BOT_EMAIL}"
             git add pyproject.toml uv.lock
             # Include [skip ci] to avoid running the workflow again on this bot commit.
-            git commit -m "chore(release): set version to ${{ steps.latest_release.outputs.version }} [skip ci]"
+            git commit -m "chore(release): set version to ${VERSION} [skip ci]"
             git push origin HEAD:main
           fi
 
@@ -267,10 +284,11 @@ jobs:
         run: auto create-labels
 
       - name: Create and push tag
+        env:
+          TAG: v${{ steps.latest_release.outputs.version }}
+          TARGET_SHA: ${{ steps.release_commit.outputs.sha }}
         run: |
           set -euo pipefail
-          TAG="v${{ steps.latest_release.outputs.version }}"
-          TARGET_SHA="${{ steps.release_commit.outputs.sha }}"
 
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             EXISTING_SHA="$(git rev-list -n1 "$TAG")"
@@ -289,12 +307,15 @@ jobs:
       - name: Create GitHub release with auto notes
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PREVIOUS_TAG: ${{ steps.previous_tag.outputs.tag }}
+          RELEASE_SHA: ${{ steps.release_commit.outputs.sha }}
+          VERSION: ${{ steps.latest_release.outputs.version }}
         run: |
           set -euo pipefail
           auto release \
-            --from "${{ steps.previous_tag.outputs.tag }}" \
-            --to "${{ steps.release_commit.outputs.sha }}" \
-            --use-version "v${{ steps.latest_release.outputs.version }}"
+            --from "${PREVIOUS_TAG}" \
+            --to "${RELEASE_SHA}" \
+            --use-version "v${VERSION}"
 
   build-and-publish:
     runs-on: ubuntu-latest
@@ -306,18 +327,19 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v${{ needs.release.outputs.version }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: ${{ env.UV_VERSION }}
           # No cache: a release job must not run anything restored from the
@@ -333,4 +355,4 @@ jobs:
         run: uv build
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

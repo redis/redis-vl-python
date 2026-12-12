@@ -11,7 +11,7 @@ from redisvl.index import SearchIndex
 from redisvl.query import TextQuery, VectorQuery
 from redisvl.query.query import FilterQuery
 from redisvl.redis.connection import RedisConnectionFactory
-from redisvl.redis.utils import convert_bytes
+from redisvl.redis.utils import array_to_buffer, convert_bytes
 from redisvl.schema import IndexSchema, StorageType
 from redisvl.schema.fields import VectorIndexAlgorithm
 from tests.conftest import skip_if_no_redis_search
@@ -607,6 +607,7 @@ def test_batch_search(index):
     [
         pytest.param({}, id="default"),
         pytest.param({"protocol": 3}, id="protocol-3"),
+        pytest.param({"decode_responses": True}, id="decode-responses"),
         pytest.param(
             {"legacy_responses": False},
             id="new-response-format",
@@ -625,6 +626,7 @@ def test_client_from_existing_search_and_clear(
     """User-provided redis-py clients support introspection, search and clear."""
     name = redis_test_name("client_index")
     prefix = f"{name}:"
+    embedding = array_to_buffer([0.1, 0.1, 0.1], "float32")
     client = Redis.from_url(redis_url, **client_kwargs)
     index = SearchIndex.from_dict(
         {
@@ -657,7 +659,7 @@ def test_client_from_existing_search_and_clear(
         index.load(
             [
                 {"id": "1", "test": "foo", "title": "suffix trie"},
-                {"id": "2", "test": "bar", "title": "goodbye"},
+                {"id": "2", "test": "bar", "title": "goodbye", "embedding": embedding},
             ],
             id_field="id",
         )
@@ -668,6 +670,9 @@ def test_client_from_existing_search_and_clear(
         assert reopened.schema == index.schema
         assert results[0].total == 1
         assert results[0].docs[0]["id"] == f"{prefix}1"
+        # fetch() used to raise UnicodeDecodeError here with decode_responses=True
+        # (#875). The vector is on "2" because batch_search() returns "1" (#880).
+        assert index.fetch("2")["embedding"] == embedding
 
         # search(), query() and clear() read each reply as a Result too.
         assert index.search("@test:{foo}").total == 1
@@ -775,6 +780,46 @@ def test_batch_query_with_multiple_batches(index):
     assert len(results) == 2
     assert results[0][0]["id"] == "rvl:1"
     assert results[1][0]["id"] == "rvl:2"
+
+
+@pytest.mark.parametrize("protocol", [2, 3])
+def test_batch_query_returns_vectors_with_decode_responses(
+    redis_url, redis_test_name, protocol
+):
+    name = redis_test_name("batch_decode")
+    client = Redis.from_url(redis_url, protocol=protocol, decode_responses=True)
+    index = SearchIndex.from_dict(
+        {
+            "index": {"name": name, "prefix": f"{name}:"},
+            "fields": [
+                {"name": "test", "type": "tag"},
+                {
+                    "name": "embedding",
+                    "type": "vector",
+                    "attrs": {
+                        "dims": 3,
+                        "distance_metric": "cosine",
+                        "algorithm": "flat",
+                        "datatype": "float32",
+                    },
+                },
+            ],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True, drop=True)
+    try:
+        # -0.1 encodes as 0xcd..., which is not valid UTF-8.
+        vector = array_to_buffer([-0.1, 0.2, 0.3], "float32")
+        index.load([{"id": "1", "test": "foo", "embedding": vector}], id_field="id")
+
+        query = FilterQuery("@test:{foo}", return_fields=["test", "embedding"])
+        (results,) = index.batch_query([query])
+
+        assert [doc["test"] for doc in results] == ["foo"]
+    finally:
+        index.delete(drop=True)
+        client.close()
 
 
 def test_search_index_expire_keys(index):
