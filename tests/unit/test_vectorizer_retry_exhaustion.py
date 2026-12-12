@@ -1,15 +1,11 @@
 """Retry exhaustion must surface the provider error, not tenacity's RetryError.
 
-Every embed method wraps provider failures in ``ValueError`` and is decorated
-with ``@retry``. Without ``reraise=True`` tenacity raises ``RetryError`` once the
-attempts run out, so callers catching ``ValueError`` (as documented) miss it and
-the provider message is hidden behind ``RetryError[<Future ...>]``. Azure, Ollama
-and Google GenAI already set ``reraise=True``; this covers the rest.
+Without ``reraise=True`` tenacity raises ``RetryError`` once the attempts run
+out, so callers catching ``ValueError`` (as documented) miss it and the provider
+message is hidden behind ``RetryError[<Future ...>]``.
 """
 
 import inspect
-import sys
-import types
 
 import pytest
 
@@ -17,6 +13,7 @@ from redisvl.utils.vectorize.bedrock import BedrockVectorizer
 from redisvl.utils.vectorize.text.cohere import CohereTextVectorizer
 from redisvl.utils.vectorize.text.mistral import MistralAITextVectorizer
 from redisvl.utils.vectorize.text.openai import OpenAITextVectorizer
+from redisvl.utils.vectorize.vertexai import VertexAIVectorizer
 from redisvl.utils.vectorize.voyageai import VoyageAIVectorizer
 
 ERROR = "503 service unavailable"
@@ -36,35 +33,6 @@ class _FailingClient:
         raise RuntimeError(ERROR)
 
 
-@pytest.fixture(autouse=True)
-def fake_provider_error_modules(monkeypatch):
-    # Bedrock and VoyageAI import provider exception types inside the method.
-    botocore = types.ModuleType("botocore")
-    botocore_exceptions = types.ModuleType("botocore.exceptions")
-    botocore_exceptions.ValidationError = type("ValidationError", (Exception,), {})
-    for _name in (
-        "CredentialRetrievalError",
-        "NoCredentialsError",
-        "PartialCredentialsError",
-        "SSOTokenLoadError",
-        "TokenRetrievalError",
-        "UnauthorizedSSOTokenError",
-    ):
-        setattr(botocore_exceptions, _name, type(_name, (Exception,), {}))
-    botocore.exceptions = botocore_exceptions
-    voyageai = types.ModuleType("voyageai")
-    voyageai_error = types.ModuleType("voyageai.error")
-    voyageai_error.InvalidRequestError = type("InvalidRequestError", (Exception,), {})
-    voyageai.error = voyageai_error
-    for name, module in {
-        "botocore": botocore,
-        "botocore.exceptions": botocore_exceptions,
-        "voyageai": voyageai,
-        "voyageai.error": voyageai_error,
-    }.items():
-        monkeypatch.setitem(sys.modules, name, module)
-
-
 def _no_sleep(monkeypatch, cls, inner_name):
     async def _async_no_sleep(_):
         return None
@@ -74,8 +42,8 @@ def _no_sleep(monkeypatch, cls, inner_name):
     monkeypatch.setattr(controller, "sleep", sleep)
 
 
-def _vectorizer(cls, model, client_attrs):
-    vectorizer = cls.model_construct(model=model, dims=3, dtype="float32")
+def _vectorizer(cls, client_attrs):
+    vectorizer = cls.model_construct(model="m", dims=3, dtype="float32")
     client = _FailingClient()
     for attr in client_attrs:
         setattr(vectorizer, attr, client)
@@ -86,59 +54,16 @@ def _vectorizer(cls, model, client_attrs):
 
 
 CASES = [
-    (
-        OpenAITextVectorizer,
-        "text-embedding-3-small",
-        ["_client"],
-        "_embed",
-        ("hi",),
-        {},
-    ),
-    (
-        OpenAITextVectorizer,
-        "text-embedding-3-small",
-        ["_client"],
-        "_embed_many",
-        (["hi"],),
-        {},
-    ),
-    (
-        OpenAITextVectorizer,
-        "text-embedding-3-small",
-        ["_aclient"],
-        "_aembed",
-        ("hi",),
-        {},
-    ),
-    (
-        OpenAITextVectorizer,
-        "text-embedding-3-small",
-        ["_aclient"],
-        "_aembed_many",
-        (["hi"],),
-        {},
-    ),
-    (MistralAITextVectorizer, "mistral-embed", ["_client"], "_embed", ("hi",), {}),
-    (
-        MistralAITextVectorizer,
-        "mistral-embed",
-        ["_client"],
-        "_embed_many",
-        (["hi"],),
-        {},
-    ),
-    (MistralAITextVectorizer, "mistral-embed", ["_client"], "_aembed", ("hi",), {}),
-    (
-        MistralAITextVectorizer,
-        "mistral-embed",
-        ["_client"],
-        "_aembed_many",
-        (["hi"],),
-        {},
-    ),
+    (OpenAITextVectorizer, ["_client"], "_embed", ("hi",), {}),
+    (OpenAITextVectorizer, ["_client"], "_embed_many", (["hi"],), {}),
+    (OpenAITextVectorizer, ["_aclient"], "_aembed", ("hi",), {}),
+    (OpenAITextVectorizer, ["_aclient"], "_aembed_many", (["hi"],), {}),
+    (MistralAITextVectorizer, ["_client"], "_embed", ("hi",), {}),
+    (MistralAITextVectorizer, ["_client"], "_embed_many", (["hi"],), {}),
+    (MistralAITextVectorizer, ["_client"], "_aembed", ("hi",), {}),
+    (MistralAITextVectorizer, ["_client"], "_aembed_many", (["hi"],), {}),
     (
         CohereTextVectorizer,
-        "embed-english-v3.0",
         ["_client"],
         "_embed_many",
         (["hi"],),
@@ -146,31 +71,15 @@ CASES = [
     ),
     (
         CohereTextVectorizer,
-        "embed-english-v3.0",
         [],
         "_aembed_many_with",
         (["hi"], 10),
         {"input_type": "search_document"},
     ),
-    (
-        BedrockVectorizer,
-        "amazon.titan-embed-text-v2:0",
-        ["_client"],
-        "_embed",
-        ("hi",),
-        {},
-    ),
-    (
-        BedrockVectorizer,
-        "amazon.titan-embed-text-v2:0",
-        ["_client"],
-        "_embed_many",
-        (["hi"],),
-        {},
-    ),
+    (BedrockVectorizer, ["_client"], "_embed", ("hi",), {}),
+    (BedrockVectorizer, ["_client"], "_embed_many", (["hi"],), {}),
     (
         VoyageAIVectorizer,
-        "voyage-3",
         ["_client", "_embed_fn"],
         "_embed_many",
         (["hi"],),
@@ -178,7 +87,6 @@ CASES = [
     ),
     (
         VoyageAIVectorizer,
-        "voyage-3",
         ["_aclient", "_aembed_fn"],
         "_aembed_many",
         (["hi"],),
@@ -189,14 +97,14 @@ CASES = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "cls,model,client_attrs,inner_name,args,kwargs",
+    "cls,client_attrs,inner_name,args,kwargs",
     CASES,
-    ids=[f"{c[0].__name__}.{c[3]}" for c in CASES],
+    ids=[f"{c[0].__name__}.{c[2]}" for c in CASES],
 )
 async def test_retry_exhaustion_surfaces_underlying_error(
-    monkeypatch, cls, model, client_attrs, inner_name, args, kwargs
+    monkeypatch, cls, client_attrs, inner_name, args, kwargs
 ):
-    vectorizer, client = _vectorizer(cls, model, client_attrs)
+    vectorizer, client = _vectorizer(cls, client_attrs)
     _no_sleep(monkeypatch, cls, inner_name)
 
     if inner_name == "_aembed_many_with":
@@ -208,3 +116,21 @@ async def test_retry_exhaustion_surfaces_underlying_error(
             await result
 
     assert client.calls == 6
+
+
+def test_vertexai_multimodal_batch_is_not_retried(monkeypatch):
+    """A multimodal model has no batch API, so the error must surface at once."""
+    vectorizer = VertexAIVectorizer.model_construct(
+        model="multimodalembedding", dims=3, dtype="float32"
+    )
+    sleeps = {"n": 0}
+
+    def _sleep(_):
+        sleeps["n"] += 1
+
+    monkeypatch.setattr(VertexAIVectorizer._embed_many.retry, "sleep", _sleep)
+
+    with pytest.raises(NotImplementedError, match="not supported for multimodal"):
+        vectorizer._embed_many(["hi"])
+
+    assert sleeps["n"] == 0
