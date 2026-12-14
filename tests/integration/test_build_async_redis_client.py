@@ -231,3 +231,25 @@ async def test_an_explicit_lib_version_reaches_every_connection(
         }
     finally:
         await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "build",
+    ["builder", "awaited-factory"],
+)
+async def test_a_lib_name_in_the_url_reaches_every_connection(redis_url, build):
+    """A wrapper named in the URL is reported, composed, on every connection,
+    including the one the awaited factory labels with CLIENT SETINFO."""
+    url = f"{redis_url}?lib_name=mylib_v1.0"
+    if build == "builder":
+        client = _build_without_warnings(url, lib_name="ignored")
+    else:
+        client = await RedisConnectionFactory._get_aredis_connection(
+            url, lib_name="ignored"
+        )
+    expected = f"redis-py(redisvl_v{__version__};mylib_v1.0)"
+    try:
+        infos = await _lib_names_of_concurrent_connections(client)
+        assert [info["lib-name"] for info in infos] == [expected] * len(infos)
+    finally:
+        await client.aclose()

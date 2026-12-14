@@ -364,3 +364,24 @@ def test_an_explicit_lib_version_survives_the_handshake_identity(
             expected = _sent_lib_version(plain.connection_pool.make_connection())
 
     assert _sent_lib_version(target) == expected
+
+
+@pytest.mark.parametrize(
+    "url, extra_kwargs, wrapper",
+    [
+        ("redis://localhost:6379?lib_name=mylib_v1.0", {}, "mylib_v1.0"),
+        ("redis://localhost:6379?lib_name=url_v1&db=0", {"lib_name": "kw"}, "url_v1"),
+        ("redis://localhost:7001?cluster=true&lib_name=mylib_v1.0", {}, "mylib_v1.0"),
+    ],
+    ids=["url-only", "url-wins", "cluster"],
+)
+def test_a_lib_name_in_the_url_names_the_wrapper(url, extra_kwargs, wrapper):
+    """from_url lets the URL win, so its lib_name goes into the composed name,
+    and is not also sent raw (or flagged as deprecated) by redis-py."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        client = RedisConnectionFactory.build_async_redis_client(url, **extra_kwargs)
+
+    pool = getattr(client, "connection_pool", None)
+    kwargs = pool.connection_kwargs if pool else client.connection_kwargs
+    assert _handshake_name(kwargs) == make_lib_name(wrapper)

@@ -119,6 +119,35 @@ def _split_from_existing_kwargs(
     return init_kwargs, connection_kwargs
 
 
+def _pop_url_query_param(url: str, name: str) -> tuple[str, str | None]:
+    """Remove every ``name`` parameter from ``url``'s query string.
+
+    Returns the URL without it and the value redis-py would have read: the
+    first one, decoded as ``parse_qs`` decodes it, or ``None`` when absent.
+    The rest of the URL, including any fragment, is kept as written:
+    rebuilding it with urlunparse would turn ``unix:///path`` into
+    ``unix:/path``, which the sync client rejects.
+    """
+    # The fragment comes off first, so that nothing in it is read as a
+    # query parameter.
+    rest, has_fragment, fragment = url.partition("#")
+    base, has_query, query = rest.partition("?")
+    params = query.split("&") if has_query else []
+    kept: list[str] = []
+    value: str | None = None
+    for param in params:
+        key, _, raw = param.partition("=")
+        # Decode as parse_qs does, so redis-py sees the same parameters.
+        if unquote_plus(key) != name:
+            kept.append(param)
+        elif value is None:
+            value = unquote_plus(raw)
+    if len(kept) == len(params):
+        return url, None
+    cleaned = f"{base}?{'&'.join(kept)}" if kept else base
+    return cleaned + has_fragment + fragment, value
+
+
 def _strip_cluster_from_url_and_kwargs(
     url: str, **kwargs
 ) -> tuple[str, dict[str, Any]]:
@@ -137,17 +166,7 @@ def _strip_cluster_from_url_and_kwargs(
     Returns:
         Tuple of (cleaned_url, cleaned_kwargs)
     """
-    cleaned_url = url
-    # The fragment comes off first, so that nothing in it is read as a
-    # query parameter.
-    rest, has_fragment, fragment = url.partition("#")
-    base, has_query, query = rest.partition("?")
-    params = query.split("&") if has_query else []
-    # Decode each key as parse_qs does, so redis-py sees the same parameters.
-    kept = [p for p in params if unquote_plus(p.split("=", 1)[0]) != "cluster"]
-    if len(kept) != len(params):
-        cleaned_url = f"{base}?{'&'.join(kept)}" if kept else base
-        cleaned_url += has_fragment + fragment
+    cleaned_url, _ = _pop_url_query_param(url, "cluster")
 
     # Remove 'cluster' from kwargs if present
     cleaned_kwargs = kwargs.copy()
@@ -283,9 +302,7 @@ def _accepts_driver_info(cls: type) -> bool:
     return "driver_info" in inspect.signature(cls).parameters
 
 
-def _set_handshake_identity(
-    kwargs: dict[str, Any], target: type, url: str | None = None
-) -> None:
+def _set_handshake_identity(kwargs: dict[str, Any], target: type, url: str = "") -> str:
     """Make every connection a client opens report RedisVL and its wrapper.
 
     redis-py sends ``CLIENT SETINFO LIB-NAME`` each time it opens a
@@ -301,19 +318,28 @@ def _set_handshake_identity(
     deprecated, and as ``lib_name`` otherwise. A ``driver_info`` the caller
     passed is left as it is.
 
-    redis-py ignores ``lib_version`` once it has a ``DriverInfo``, so the
-    effective ``lib_version`` is carried into it: the one in ``url``'s query
-    string if there is one, because ``from_url`` lets the URL win, else the
-    keyword, where ``None`` stops ``LIB-VER`` being sent. Pass ``url`` only
-    when the client is built with ``from_url``.
+    ``from_url`` lets the URL's query string win over keywords, so a
+    ``lib_name`` in ``url`` names the wrapper in place of the keyword, and is
+    removed from the URL so that redis-py does not send it raw. redis-py
+    ignores ``lib_version`` once it has a ``DriverInfo``, so the effective
+    ``lib_version`` is carried into it: the URL's, else the keyword, where
+    ``None`` stops ``LIB-VER`` being sent. Pass ``url`` only when the client
+    is built with ``from_url``.
+
+    Returns:
+        ``url`` without its ``lib_name`` parameter, to build the client from.
     """
     lib_name = kwargs.pop("lib_name", None)
+    if url:
+        url, url_lib_name = _pop_url_query_param(url, "lib_name")
+        if url_lib_name:
+            lib_name = url_lib_name
     if "driver_info" in kwargs:
-        return
+        return url
     composed = make_lib_name(lib_name)
     if not _accepts_driver_info(target):
         kwargs["lib_name"] = composed
-        return
+        return url
     driver_kwargs: dict[str, Any] = {"name": composed}
     if "lib_version" in kwargs:
         driver_kwargs["lib_version"] = kwargs.pop("lib_version")
@@ -321,6 +347,7 @@ def _set_handshake_identity(
     if url_lib_version:
         driver_kwargs["lib_version"] = url_lib_version[0]
     kwargs["driver_info"] = DriverInfo(**driver_kwargs)
+    return url
 
 
 def _identify_client(client: SyncRedisClient, lib_name: str | None = None) -> None:
@@ -348,6 +375,18 @@ def _identify_client(client: SyncRedisClient, lib_name: str | None = None) -> No
         client.client_setinfo("LIB-NAME", make_lib_name(lib_name))
     except ResponseError as e:
         logger.debug(f"CLIENT SETINFO was not applied, continuing without it: {e}")
+
+
+def _effective_lib_name(redis_url: str | None, kwargs: dict[str, Any]) -> str | None:
+    """The wrapper name the async builder gives a client: a ``lib_name`` in
+    the URL wins over the keyword, except in Sentinel URLs, which redis-py
+    does not read parameters from."""
+    url = redis_url or get_address_from_env()
+    if not url.startswith("redis+sentinel"):
+        _, url_lib_name = _pop_url_query_param(url, "lib_name")
+        if url_lib_name:
+            return url_lib_name
+    return kwargs.get("lib_name")
 
 
 async def _aidentify_client(
@@ -951,7 +990,7 @@ class RedisConnectionFactory:
                 is now ``redis_url``.
         """
         client = RedisConnectionFactory.build_async_redis_client(redis_url, **kwargs)
-        await _aidentify_client(client, kwargs.get("lib_name"))
+        await _aidentify_client(client, _effective_lib_name(redis_url, kwargs))
         return client
 
     @staticmethod
@@ -1013,9 +1052,11 @@ class RedisConnectionFactory:
         # Neither async client accepts 'cluster', so strip it on both paths.
         cleaned_url, cleaned_kwargs = _strip_cluster_from_url_and_kwargs(url, **kwargs)
         if is_cluster_url(url, **kwargs):
-            _set_handshake_identity(cleaned_kwargs, AsyncRedisCluster, cleaned_url)
+            cleaned_url = _set_handshake_identity(
+                cleaned_kwargs, AsyncRedisCluster, cleaned_url
+            )
             return AsyncRedisCluster.from_url(cleaned_url, **cleaned_kwargs)
-        _set_handshake_identity(cleaned_kwargs, AsyncRedis, cleaned_url)
+        cleaned_url = _set_handshake_identity(cleaned_kwargs, AsyncRedis, cleaned_url)
         return AsyncRedis.from_url(cleaned_url, **cleaned_kwargs)
 
     @staticmethod
