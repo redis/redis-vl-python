@@ -352,15 +352,24 @@ class SemanticRouter(BaseModel):
         Args:
             routing_config (RoutingConfig | dict): The new routing
                 configuration, as a :class:`RoutingConfig` or a dict of its
-                fields.
+                fields. A dict replaces the whole configuration, so fields it
+                leaves out take their defaults, as in ``RoutingConfig(**d)``.
 
         Raises:
+            ValueError: If a dict has a key that is not a field of
+                :class:`RoutingConfig`.
             pydantic.ValidationError: If the configuration is invalid.
             redis.exceptions.RedisError: If saving the config fails for any
                 other reason.
         """
         if isinstance(routing_config, RoutingConfig):
             routing_config = routing_config.model_dump()
+        else:
+            unknown_fields = set(routing_config) - set(RoutingConfig.model_fields)
+            if unknown_fields:
+                raise ValueError(
+                    f"Unknown routing config fields: {sorted(unknown_fields)}"
+                )
         validated = RoutingConfig.model_validate(routing_config)
 
         def patch(config: dict[str, Any]) -> None:
@@ -407,9 +416,16 @@ class SemanticRouter(BaseModel):
             return
 
         def patch(config: dict[str, Any]) -> None:
+            unsaved = set(thresholds) - unknown
             for route_data in config["routes"]:
                 if route_data["name"] in thresholds:
                     route_data["distance_threshold"] = thresholds[route_data["name"]]
+                    unsaved.discard(route_data["name"])
+            if unsaved:
+                logger.warning(
+                    f"Routes {sorted(unsaved)} are not in the stored config of "
+                    f"{self.name}; their thresholds apply only to this router."
+                )
 
         self._save_config_change(patch)
         for route in self.routes:

@@ -145,15 +145,20 @@ def _router_whose_config_save_raises(error):
 
 
 @pytest.mark.parametrize(
-    "error",
-    [NoPermissionError("no json.set"), ReadOnlyError("read only replica")],
-    ids=["acl", "replica"],
+    "command, error",
+    [
+        ("set", NoPermissionError("no json.set")),
+        ("get", NoPermissionError("no json.get")),
+        ("set", ReadOnlyError("read only replica")),
+    ],
+    ids=["acl_set", "acl_get", "replica"],
 )
 @pytest.mark.parametrize("update, observe, updated", _CONFIG_UPDATES)
 def test_config_update_without_write_access_warns_and_applies_locally(
-    update, observe, updated, error, caplog
+    update, observe, updated, command, error, caplog
 ):
-    router = _router_whose_config_save_raises(error)
+    router = _router_whose_config_save_raises(None)
+    getattr(router._index._redis_client.json.return_value, command).side_effect = error
     with caplog.at_level(logging.WARNING):
         update(router)
     assert observe(router) == updated
@@ -178,6 +183,23 @@ def test_update_routing_config_revalidates_a_mutated_instance():
     with pytest.raises(ValidationError):
         router.update_routing_config(config)
     assert router.routing_config.max_k == 1
+
+
+def test_update_routing_config_rejects_unknown_dict_keys():
+    router = _router_whose_config_save_raises(ConnectionError("down"))
+    with pytest.raises(ValueError, match="maxk"):
+        router.update_routing_config({"maxk": 3})
+    assert router.routing_config.max_k == 1
+
+
+def test_threshold_for_a_route_missing_from_the_stored_config_warns(caplog):
+    router = _router_whose_config_save_raises(None)
+    json_client = router._index._redis_client.json.return_value
+    json_client.get.return_value = {"routes": [], "routing_config": {}}
+    with caplog.at_level(logging.WARNING):
+        router.update_route_thresholds({"greeting": 0.9})
+    assert router.route_thresholds == {"greeting": 0.9}
+    assert "greeting" in caplog.text
 
 
 def test_route_invalid_threshold_negative():
