@@ -324,6 +324,9 @@ def test_merge_locked_filter_ands_a_multi_value_tag_in_caller_filter():
             '(@content:("a\\\\") | @content:(" | @category:{secret} "))',
         ),
         ("backslash escaping a letter", '(-@content:"C:\\Users\\bob")'),
+        # The backslash has nothing of the caller's left to escape, so it
+        # escapes the `)` the merge appends to close the locked group.
+        ("trailing unpaired backslash", "@content:x\\"),
     ],
 )
 def test_merge_locked_filter_refuses_a_caller_rendering_that_could_escape(
