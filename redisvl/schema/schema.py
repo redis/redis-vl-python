@@ -453,11 +453,15 @@ class IndexSchema(BaseModel):
                         field_name,
                     ).model_dump()
                 )
-            except ValueError as e:
+            except ValueError:
                 if strict:
                     raise
-                else:
-                    logger.warning(f"Error inferring field type for {field_name}: {e}")
+                # Log the type, not the value, which may be sensitive or large.
+                logger.warning(
+                    "Unable to infer type for field %s (%s), skipping",
+                    field_name,
+                    type(value).__name__,
+                )
         return fields
 
     def to_dict(self) -> dict[str, Any]:

@@ -1,7 +1,6 @@
 import inspect
 import os
 from collections.abc import Mapping
-from itertools import zip_longest
 from typing import Any, TypeVar, overload
 from urllib.parse import unquote, unquote_plus, urlparse
 from warnings import warn
@@ -22,6 +21,7 @@ from redis.connection import SSLConnection, UnixDomainSocketConnection
 from redis.exceptions import ResponseError
 from redis.retry import Retry
 from redis.sentinel import Sentinel, SentinelConnectionPool
+from redis.utils import compare_versions
 
 from redisvl import __version__
 from redisvl.redis.constants import (
@@ -160,13 +160,9 @@ def is_version_gte(version1: str, version2: str) -> bool:
     Returns:
         bool: True if version1 >= version2, False otherwise.
     """
-    v1_parts = [int(part) for part in version1.split(".")]
-    v2_parts = [int(part) for part in version2.split(".")]
-    # Missing trailing parts count as zero, so "8.2" equals "8.2.0".
-    for v1, v2 in zip_longest(v1_parts, v2_parts, fillvalue=0):
-        if v1 != v2:
-            return v1 > v2
-    return True
+    # compare_versions pads missing trailing parts with zeros, so "8.2"
+    # equals "8.2.0". It returns -1 when version1 is greater and 0 when equal.
+    return compare_versions(version1, version2) <= 0
 
 
 def unpack_redis_modules(module_list: list[dict[str, Any]]) -> dict[str, Any]:
