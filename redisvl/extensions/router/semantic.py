@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn, Self
 from warnings import warn
@@ -6,7 +7,7 @@ import redis.commands.search.reducers as reducers
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
 from redis.commands.search.aggregation import AggregateRequest, AggregateResult, Reducer
-from redis.exceptions import NoPermissionError, ResponseError
+from redis.exceptions import NoPermissionError, ReadOnlyError, ResponseError
 
 from redisvl.exceptions import PartialDeletionError
 from redisvl.extensions.constants import (
@@ -110,8 +111,9 @@ class SemanticRouter(BaseModel):
                 :meth:`add_route` rewrites the stored config from that same list,
                 so attaching with a partial set and then adding a route
                 truncates the config every other client reads. The same holds
-                for :meth:`remove_route`, :meth:`update_route_thresholds` and
-                :meth:`update_routing_config`, which all save the config. See
+                for :meth:`remove_route`. :meth:`update_route_thresholds` and
+                :meth:`update_routing_config` change only their own fields of
+                the stored config. See
                 :class:`~redisvl.extensions.cache.llm.SemanticCache` for a worked
                 example of the flag, and :doc:`/user_guide/installation` for the
                 ACL details. Defaults to True.
@@ -332,25 +334,40 @@ class SemanticRouter(BaseModel):
         """
         return {route.name: route.distance_threshold for route in self.routes}
 
-    def update_routing_config(self, routing_config: RoutingConfig):
+    def update_routing_config(
+        self, routing_config: RoutingConfig | dict[str, Any]
+    ) -> None:
         """Update the routing configuration and save it to Redis.
 
-        The stored config is written before the change is applied. If Redis
-        refuses the write with ``NoPermissionError``, a warning is logged and
+        The configuration is validated again, so an instance changed after
+        construction cannot store invalid values. Only the routing
+        configuration in the stored config is replaced: routes and settings
+        that other clients saved are kept. The stored config is written
+        before the change is applied. If Redis refuses the write because the
+        credential lacks permission (``NoPermissionError``) or the connection
+        is to a read-only replica (``ReadOnlyError``), a warning is logged and
         the change applies to this router object only. Any other Redis error
         is raised and this router is left unchanged.
 
         Args:
-            routing_config (RoutingConfig): The new routing configuration.
+            routing_config (RoutingConfig | dict): The new routing
+                configuration, as a :class:`RoutingConfig` or a dict of its
+                fields.
 
         Raises:
-            redis.exceptions.RedisError: If saving the config fails for a
-                reason other than a missing permission.
+            pydantic.ValidationError: If the configuration is invalid.
+            redis.exceptions.RedisError: If saving the config fails for any
+                other reason.
         """
-        config = self.to_dict()
-        config["routing_config"] = model_to_dict(routing_config)
-        self._save_updated_config(config)
-        self.routing_config = routing_config
+        if isinstance(routing_config, RoutingConfig):
+            routing_config = routing_config.model_dump()
+        validated = RoutingConfig.model_validate(routing_config)
+
+        def patch(config: dict[str, Any]) -> None:
+            config["routing_config"] = model_to_dict(validated)
+
+        self._save_config_change(patch)
+        self.routing_config = validated
 
     def update_route_thresholds(self, route_thresholds: dict[str, float]):
         """Update the distance thresholds for each route.
@@ -360,8 +377,11 @@ class SemanticRouter(BaseModel):
         one leaves all thresholds unchanged. Names that match no route are
         logged and skipped.
 
-        The stored config is written before the thresholds are applied. If
-        Redis refuses the write with ``NoPermissionError``, a warning is
+        Only the named thresholds in the stored config are replaced: routes
+        and settings that other clients saved are kept. The stored config is
+        written before the thresholds are applied. If Redis refuses the write
+        because the credential lacks permission (``NoPermissionError``) or the
+        connection is to a read-only replica (``ReadOnlyError``), a warning is
         logged and the thresholds apply to this router object only. Any other
         Redis error is raised and this router is left unchanged. A call that
         names no existing route writes nothing.
@@ -371,8 +391,8 @@ class SemanticRouter(BaseModel):
 
         Raises:
             pydantic.ValidationError: If any threshold is not a real number in (0, 2].
-            redis.exceptions.RedisError: If saving the config fails for a
-                reason other than a missing permission.
+            redis.exceptions.RedisError: If saving the config fails for any
+                reason other than those above.
         """
         thresholds = {
             name: _DISTANCE_THRESHOLD_ADAPTER.validate_python(threshold)
@@ -385,11 +405,13 @@ class SemanticRouter(BaseModel):
             )
         if unknown == set(thresholds):
             return
-        config = self.to_dict()
-        for route_data in config["routes"]:
-            if route_data["name"] in thresholds:
-                route_data["distance_threshold"] = thresholds[route_data["name"]]
-        self._save_updated_config(config)
+
+        def patch(config: dict[str, Any]) -> None:
+            for route_data in config["routes"]:
+                if route_data["name"] in thresholds:
+                    route_data["distance_threshold"] = thresholds[route_data["name"]]
+
+        self._save_config_change(patch)
         for route in self.routes:
             if route.name in thresholds:
                 route.distance_threshold = thresholds[route.name]
@@ -1346,24 +1368,31 @@ class SemanticRouter(BaseModel):
 
         return deleted
 
-    def _update_router_state(self, config: dict[str, Any] | None = None) -> None:
-        """Update the router configuration in Redis.
+    def _update_router_state(self) -> None:
+        """Update the router configuration in Redis."""
+        self._index._redis_client.json().set(
+            f"{self.name}:route_config", f".", self.to_dict()
+        )
 
-        Args:
-            config: The config to store. Defaults to this router's current
-                :meth:`to_dict`; pass one to save a change before applying it.
+    def _save_config_change(self, patch: Callable[[dict[str, Any]], None]) -> None:
+        """Apply ``patch`` to the stored router config and save the result.
+
+        Patching the stored config, rather than this router's own
+        :meth:`to_dict`, keeps routes and settings that other clients saved
+        after this router loaded. Without a stored config, the patch applies
+        to :meth:`to_dict`. A credential or replica that cannot write gets a
+        warning instead of an error.
         """
-        if config is None:
-            config = self.to_dict()
-        self._index._redis_client.json().set(f"{self.name}:route_config", f".", config)
-
-    def _save_updated_config(self, config: dict[str, Any]) -> None:
-        """Save a config update, warning instead of failing on a read-only credential."""
+        key = f"{self.name}:route_config"
+        client = self._index._redis_client
         try:
-            self._update_router_state(config)
-        except NoPermissionError:
+            stored = client.json().get(key)
+            config = stored if isinstance(stored, dict) else self.to_dict()
+            patch(config)
+            client.json().set(key, ".", config)
+        except (NoPermissionError, ReadOnlyError):
             logger.warning(
-                f"No permission to write {self.name}:route_config; the change "
-                f"applies only to this router in this process, and "
-                f"from_existing() will still load the old values."
+                f"Cannot write {key} with this connection; the change applies "
+                f"only to this router in this process, and from_existing() "
+                f"will still load the old values."
             )

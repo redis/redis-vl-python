@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
-from redis.exceptions import ConnectionError, NoPermissionError
+from redis.exceptions import ConnectionError, NoPermissionError, ReadOnlyError
 
 from redisvl.extensions.router.schema import (
     DistanceAggregationMethod,
@@ -120,6 +120,12 @@ _CONFIG_UPDATES = [
         3,
         id="routing_config",
     ),
+    pytest.param(
+        lambda r: r.update_routing_config({"max_k": 3}),
+        lambda r: r.routing_config.max_k,
+        3,
+        id="routing_config_dict",
+    ),
 ]
 
 
@@ -133,15 +139,21 @@ def _router_whose_config_save_raises(error):
         routing_config=RoutingConfig(),
     )
     router._index = MagicMock()
+    router._index._redis_client.json.return_value.get.return_value = None
     router._index._redis_client.json.return_value.set.side_effect = error
     return router
 
 
+@pytest.mark.parametrize(
+    "error",
+    [NoPermissionError("no json.set"), ReadOnlyError("read only replica")],
+    ids=["acl", "replica"],
+)
 @pytest.mark.parametrize("update, observe, updated", _CONFIG_UPDATES)
-def test_config_update_without_write_permission_warns_and_applies_locally(
-    update, observe, updated, caplog
+def test_config_update_without_write_access_warns_and_applies_locally(
+    update, observe, updated, error, caplog
 ):
-    router = _router_whose_config_save_raises(NoPermissionError("no json.set"))
+    router = _router_whose_config_save_raises(error)
     with caplog.at_level(logging.WARNING):
         update(router)
     assert observe(router) == updated
@@ -157,6 +169,15 @@ def test_config_update_leaves_router_unchanged_when_save_fails(
     with pytest.raises(ConnectionError):
         update(router)
     assert observe(router) == before
+
+
+def test_update_routing_config_revalidates_a_mutated_instance():
+    router = _router_whose_config_save_raises(ConnectionError("down"))
+    config = RoutingConfig(max_k=3)
+    config.max_k = 0  # RoutingConfig does not validate assignment
+    with pytest.raises(ValidationError):
+        router.update_routing_config(config)
+    assert router.routing_config.max_k == 1
 
 
 def test_route_invalid_threshold_negative():
