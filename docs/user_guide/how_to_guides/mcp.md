@@ -899,7 +899,7 @@ If the vectorizer dims do not match the configured vector field dims, startup fa
 
 ### Hybrid Config Requires Native Runtime Support
 
-Some hybrid params depend on native hybrid support in Redis and redis-py. If your environment does not support that path, remove native-only params such as `knn_ef_runtime` or upgrade Redis and redis-py.
+Some hybrid params depend on native hybrid search (`FT.HYBRID`), which needs Redis 8.4 or later. On an older server, remove native-only params such as `knn_ef_runtime` or upgrade Redis.
 
 ### Claim Injection Requires Authentication
 

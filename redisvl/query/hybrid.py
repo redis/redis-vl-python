@@ -1,12 +1,21 @@
 from typing import Any, Literal
 
+from redis.commands.search.hybrid_query import (
+    CombinationMethods,
+    CombineResultsMethod,
+    HybridPostProcessingConfig,
+)
+from redis.commands.search.hybrid_query import HybridQuery as RedisHybridQuery
+from redis.commands.search.hybrid_query import (
+    HybridSearchQuery,
+    HybridVsimQuery,
+    VectorSearchMethods,
+)
 from redis.commands.search.query import Filter
 
 from redisvl.query.filter import FilterExpression, render_filter
 from redisvl.redis.utils import array_to_buffer
 from redisvl.utils.full_text_query_helper import FullTextQueryHelper
-
-_IMPORT_ERROR_MESSAGE = "Hybrid queries require Redis >= 8.4.0 and redis-py>=7.1.0"
 
 
 class HybridQuery:
@@ -120,7 +129,6 @@ class HybridQuery:
                 text_scorer score.
 
         Raises:
-            ImportError: If redis-py>=7.1.0 is not installed.
             TypeError: If the stopwords are not a set, list, or tuple of strings.
             ValueError: If the text string is empty, or if the text string becomes empty after
                 stopwords are removed.
@@ -128,14 +136,6 @@ class HybridQuery:
             ValueError: If `vector_search_method` is "KNN" and `knn_k` is not provided.
             ValueError: If `vector_search_method` is "RANGE" and `range_radius` is not provided.
         """
-        try:
-            from redis.commands.search.hybrid_query import (
-                CombineResultsMethod,
-                HybridPostProcessingConfig,
-            )
-        except (ImportError, ModuleNotFoundError):
-            raise ImportError(_IMPORT_ERROR_MESSAGE)
-
         self.postprocessing_config = HybridPostProcessingConfig()
         if num_results:
             self.postprocessing_config.limit(offset=0, num=num_results)
@@ -234,7 +234,6 @@ def build_base_query(
         If LINEAR combination method is used, then at least one of `linear_alpha` or `linear_beta` must be provided.
 
     Raises:
-        ImportError: If redis-py>=7.1.0 is not installed.
         ValueError: If `vector_search_method` is defined and isn't one of {KNN, RANGE}.
         ValueError: If `vector_search_method` is "KNN" and `knn_k` is not provided.
         ValueError: If `vector_search_method` is "RANGE" and `range_radius` is not provided.
@@ -242,16 +241,6 @@ def build_base_query(
     Returns:
         A Redis HybridQuery object that defines the text and vector searches to be performed.
     """
-    try:
-        from redis.commands.search.hybrid_query import HybridQuery as RedisHybridQuery
-        from redis.commands.search.hybrid_query import (
-            HybridSearchQuery,
-            HybridVsimQuery,
-            VectorSearchMethods,
-        )
-    except (ImportError, ModuleNotFoundError):
-        raise ImportError(_IMPORT_ERROR_MESSAGE)
-
     # Serialize the full-text search query
     search_query = HybridSearchQuery(
         query_string=text_query,
@@ -323,7 +312,6 @@ def build_combination_method(
         yield_score_as: The name of the field to yield the combined score as.
 
     Raises:
-        ImportError: If redis-py>=7.1.0 is not installed.
         ValueError: If `combination_method` is defined and isn't one of {RRF, LINEAR}.
         ValueError: If `combination_method` is "RRF" and neither `rrf_window` nor `rrf_constant` is provided.
         ValueError: If `combination_method` is "LINEAR" and neither `linear_alpha` nor `linear_beta` is provided.
@@ -331,14 +319,6 @@ def build_combination_method(
     Returns:
         A CombineResultsMethod object that defines how the text and vector scores should be combined.
     """
-    try:
-        from redis.commands.search.hybrid_query import (
-            CombinationMethods,
-            CombineResultsMethod,
-        )
-    except (ImportError, ModuleNotFoundError):
-        raise ImportError(_IMPORT_ERROR_MESSAGE)
-
     method_params: dict[str, Any] = {}
     if combination_method == "RRF":
         method = CombinationMethods.RRF

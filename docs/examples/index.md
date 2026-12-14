@@ -114,5 +114,5 @@ Looking for more examples and tutorials?
 
 - **[Redis AI Resources](https://github.com/redis-developer/redis-ai-resources)** -- Comprehensive collection of code recipes, demos, and tutorials
 - **[Java Recipes](https://github.com/redis-developer/redis-ai-resources/tree/main/java-recipes)** -- Spring AI, Redis OM Spring, and semantic routing examples
-- **[Redis Developer Hub](https://redis.io/developers/)** -- Official Redis developer resources
+- **[Redis Developer Hub](https://redis.io/docs/latest/develop/)** -- Official Redis developer resources
 

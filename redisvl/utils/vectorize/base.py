@@ -22,6 +22,24 @@ else:
 logger = logging.getLogger(__name__)
 
 
+def image_to_png(image: "Image") -> bytes:
+    """Encode a PIL image as PNG bytes.
+
+    Pillow cannot write every image mode as PNG (CMYK, YCbCr, LAB, HSV and
+    F, among others, and which ones varies between Pillow releases). Such an
+    image is converted to RGB, or to RGBA if it has transparency, and
+    written again.
+    """
+    buffer = io.BytesIO()
+    try:
+        image.save(buffer, format="PNG")
+    except OSError:
+        buffer = io.BytesIO()
+        mode = "RGBA" if image.has_transparency_data else "RGB"
+        image.convert(mode).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 class Vectorizers(Enum):
     azure_openai = "azure_openai"
     openai = "openai"
@@ -587,9 +605,7 @@ class BaseVectorizer(BaseModel):
         elif isinstance(content, Path):
             return content.read_bytes()
         elif _PILLOW_INSTALLED and isinstance(content, Image):
-            buffer = io.BytesIO()
-            content.save(buffer, format="PNG")
-            return buffer.getvalue()
+            return image_to_png(content)
 
         raise NotImplementedError(
             f"Content type {type(content)} is not supported for caching."

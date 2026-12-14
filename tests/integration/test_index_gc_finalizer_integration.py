@@ -42,6 +42,22 @@ def collect():
         gc.collect()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def frozen_heap():
+    """Leave the heap these tests did not create out of every collection.
+
+    A worker reaches this module holding torch, transformers and every earlier
+    test's objects, and each gc.collect() would walk all of them. Freezing
+    moves them to the permanent generation, so collections and
+    gc.get_objects() see only what these tests allocate, which is all they
+    assert on.
+    """
+    gc.collect()
+    gc.freeze()
+    yield
+    gc.unfreeze()
+
+
 @pytest.fixture
 def schema_dict(redis_test_name):
     name = redis_test_name("gc_finalizer")

@@ -61,10 +61,14 @@ def redis_container(worker_id):
     os.environ["COMPOSE_PROJECT_NAME"] = f"redis_test_{worker_id}"
     os.environ.setdefault("REDIS_IMAGE", "redis:8.4")
 
+    # CI pulls the image once per job
+    # (.github/actions/run-service-tests/pull_redis_image.sh) and sets
+    # REDISVL_TEST_SKIP_PULL=1, so the xdist workers don't each pull it
+    # at the same moment: one failed pull errors every test on that worker.
     compose = DockerCompose(
         context="tests",
         compose_file_name="docker-compose.yml",
-        pull=True,
+        pull=os.environ.get("REDISVL_TEST_SKIP_PULL") != "1",
     )
     compose.start()
 

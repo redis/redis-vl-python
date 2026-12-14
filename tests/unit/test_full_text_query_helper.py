@@ -3,30 +3,15 @@
 import pytest
 
 from redisvl.query.aggregate import AggregateHybridQuery
+from redisvl.query.hybrid import HybridQuery
 from redisvl.utils.full_text_query_helper import FullTextQueryHelper
-
-try:
-    # redisvl.query.hybrid imports on any redis-py; building a HybridQuery
-    # needs redis-py>=7.1.0, which provides this module.
-    import redis.commands.search.hybrid_query  # noqa: F401
-
-    from redisvl.query.hybrid import HybridQuery
-except ImportError:
-    HybridQuery = None  # type: ignore
 
 
 def _hybrid_classes():
-    classes = [pytest.param(AggregateHybridQuery, id="AggregateHybridQuery")]
-    classes.append(
-        pytest.param(
-            HybridQuery,
-            id="HybridQuery",
-            marks=pytest.mark.skipif(
-                HybridQuery is None, reason="Requires redis-py>=7.1.0"
-            ),
-        )
-    )
-    return classes
+    return [
+        pytest.param(AggregateHybridQuery, id="AggregateHybridQuery"),
+        pytest.param(HybridQuery, id="HybridQuery"),
+    ]
 
 
 def test_stopword_with_apostrophe_is_filtered():

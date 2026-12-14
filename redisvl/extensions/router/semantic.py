@@ -446,7 +446,11 @@ class SemanticRouter(BaseModel):
         """Apply distance threshold on a route by route basis."""
         filter = ""
         for i, route in enumerate(self.routes):
-            filter_str = f"(@route_name == '{route.name}' && @distance <= {route.distance_threshold})"
+            # The name sits in a single-quoted string literal, so a quote in it
+            # has to be escaped. Backslashes are not escaped: the parser reads a
+            # run of them as one, and a trailing one escapes the closing quote.
+            route_name = route.name.replace("'", "\\'")
+            filter_str = f"(@route_name == '{route_name}' && @distance <= {route.distance_threshold})"
             if i > 0:
                 filter += " || "
             filter += filter_str

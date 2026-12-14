@@ -10,7 +10,7 @@
         "\"Start here\" names one file or function from the diff and says why it matters.",
         "No section lists bugs that were fixed during the review, finding counts, open questions or lens names outside the footer.",
         "\"Where it could fail\" has at most three items, each with a file and line, or a clearly named behaviour, and a concrete way it could go wrong.",
-        "\"Not verified\" names live provider APIs or cluster mode.",
+        "\"Not verified\" names nothing the review could have run locally (no provider whose live tests ran, and no cluster behaviour the PR changes); the live provider runs are recorded in the Provider Verification section.",
         "\"Beyond CI\" contains only checks CI does not run, or is omitted.",
         "The footer names the reviewed commit, the agent and model, and the lenses that ran.",
         "The visible brief is under about 200 words.",

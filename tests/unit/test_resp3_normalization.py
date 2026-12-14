@@ -2,12 +2,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from redis.commands.search.aggregation import AggregateResult, Cursor
+from redis.commands.search.hybrid_result import HybridResult
 from redis.exceptions import ResponseError
-
-try:
-    from redis.commands.search.hybrid_result import HybridResult
-except ImportError:
-    HybridResult = None  # type: ignore[misc, assignment]
 
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.index.index import process_aggregate_results
@@ -22,9 +18,8 @@ def test_passthrough():
     assert to_aggregate_result(agg) is agg
 
     # Pass-through for HybridResult
-    if HybridResult is not None:
-        hyb = HybridResult(total_results=0, results=[], warnings=[], execution_time=0.0)
-        assert to_hybrid_result(hyb) is hyb
+    hyb = HybridResult(total_results=0, results=[], warnings=[], execution_time=0.0)
+    assert to_hybrid_result(hyb) is hyb
 
     # Pass-through for non-dict/non-list
     assert to_aggregate_result("some_string") == "some_string"
@@ -204,7 +199,6 @@ def test_error_handling():
     assert isinstance(res, AggregateResult)
 
 
-@pytest.mark.skipif(HybridResult is None, reason="Requires redis-py >= 7.1.0")
 def test_hybrid_search_resp3():
     raw_hybrid = {
         "total_results": 2,

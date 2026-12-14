@@ -5,6 +5,7 @@ from typing import Any, Callable, Iterable
 from pydantic import BaseModel, ValidationError
 from redis.asyncio.client import Pipeline as AsyncPipeline
 from redis.asyncio.cluster import ClusterPipeline as AsyncClusterPipeline
+from redis.client import NEVER_DECODE
 from redis.commands.search.index_definition import IndexType
 from redis.typing import EncodableT
 
@@ -645,7 +646,11 @@ class HashStorage(BaseStorage):
         Returns:
             Dict[str, Any]: The retrieved hash from Redis.
         """
-        return client.hgetall(key)  # type: ignore
+        # NEVER_DECODE keeps binary values such as vectors as bytes when the
+        # client has decode_responses=True, and get() decodes the text with
+        # convert_bytes(). It only works outside MULTI/EXEC, so get() and
+        # aget() must keep using non-transactional pipelines.
+        return client.execute_command("HGETALL", key, **{NEVER_DECODE: True})
 
     @staticmethod
     async def _aget(
@@ -660,10 +665,13 @@ class HashStorage(BaseStorage):
         Returns:
             Dict[str, Any]: The retrieved hash from Redis.
         """
+        # NEVER_DECODE: see _get().
         if isinstance(client, (AsyncPipeline, AsyncClusterPipeline)):
-            return client.hgetall(key)  # type: ignore[return-value]
+            return client.execute_command(  # type: ignore[return-value]
+                "HGETALL", key, **{NEVER_DECODE: True}
+            )
         else:
-            return await client.hgetall(key)  # type: ignore[return-value, misc]
+            return await client.execute_command("HGETALL", key, **{NEVER_DECODE: True})
 
     # HGETALL answers a missing key with an empty hash rather than nil. An
     # empty reply means there are no live fields to return: the key is absent,

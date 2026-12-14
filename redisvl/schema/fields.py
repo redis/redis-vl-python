@@ -46,13 +46,24 @@ from redis.commands.search.field import TextField as RedisTextField
 from redis.commands.search.field import VectorField as RedisVectorField
 
 from redisvl.utils.log import get_logger
-from redisvl.utils.utils import norm_cosine_distance, norm_l2_distance
+from redisvl.utils.utils import (
+    denorm_cosine_distance,
+    denorm_l2_distance,
+    norm_cosine_distance,
+    norm_l2_distance,
+)
 
 logger = get_logger(__name__)
 
 VECTOR_NORM_MAP = {
     "COSINE": norm_cosine_distance,
     "L2": norm_l2_distance,
+    "IP": None,  # normalized inner product is cosine similarity by definition
+}
+
+VECTOR_DENORM_MAP = {
+    "COSINE": denorm_cosine_distance,
+    "L2": denorm_l2_distance,
     "IP": None,  # normalized inner product is cosine similarity by definition
 }
 

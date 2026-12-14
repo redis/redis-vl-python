@@ -4,6 +4,11 @@
 # Allow passing arguments to make targets (e.g., make test ARGS="--run-api-tests")
 ARGS ?=
 
+# pytest-xdist workers for the test targets. `auto` counts physical cores. CI
+# sets 4: its runners have 4 vCPUs on 2 physical cores.
+XDIST_WORKERS ?= auto
+PYTEST_XDIST = -n $(XDIST_WORKERS) --dist worksteal
+
 install: ## Install the project and all dependencies
 	@echo "🚀 Installing project dependencies with uv"
 	uv sync --all-extras
@@ -48,15 +53,15 @@ lint: format check-types ## Run all linting (format + type check)
 	
 test: ## Run tests (pass extra args with ARGS="...")
 	@echo "🧪 Running tests"
-	uv run python -m pytest -n auto --log-level=CRITICAL $(ARGS)
+	uv run python -m pytest $(PYTEST_XDIST) --log-level=CRITICAL $(ARGS)
 	
 test-verbose: ## Run tests with verbose output
 	@echo "🧪 Running tests (verbose)"
-	uv run python -m pytest -n auto -vv -s --log-level=CRITICAL $(ARGS)
+	uv run python -m pytest $(PYTEST_XDIST) -vv -s --log-level=CRITICAL $(ARGS)
 	
 test-all: ## Run all tests including API tests
 	@echo "🧪 Running all tests including API tests"
-	uv run python -m pytest -n auto --log-level=CRITICAL --run-api-tests $(ARGS)
+	uv run python -m pytest $(PYTEST_XDIST) --log-level=CRITICAL --run-api-tests $(ARGS)
 
 # nbval defaults to a 2000s per-cell timeout, so a cell that blocks on a network
 # call can silently add half an hour to CI. Cap it: no legitimate cell is slow.

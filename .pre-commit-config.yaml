@@ -15,3 +15,23 @@ repos:
           - --write-changes
           - --skip=*.pyc,*.pyo,*.lock,*.git,*.mypy_cache,__pycache__,*.egg-info,.pytest_cache,docs/_build,env,venv,.venv,redisvl/utils/stopwords.json
           - --ignore-words-list=enginee,acount
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+        # actionlint only parses workflows, but it checks each `uses:` of the
+        # composite action against that action's inputs. Run it over every
+        # workflow whenever a workflow or an action changes.
+        files: ^\.github/(workflows|actions)/
+        pass_filenames: false
+        # actionlint 1.7.12 predates the job-level `cache-mode` key used in
+        # test-fork-pr.yml. Drop this once a release knows it.
+        args: [-ignore, 'unexpected key "cache-mode" for "job" section']
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.32.0
+    hooks:
+      - id: zizmor
+        # Offline: no GitHub API calls, so no token and no network needed.
+        # Run `GH_TOKEN=$(gh auth token) uvx zizmor@1.32.0 .github` now and then to
+        # add the online audits (impostor commits, known-vulnerable actions).
+        args: [--no-progress, --offline]

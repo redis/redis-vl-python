@@ -14,6 +14,7 @@ from redisvl.migration.models import (
     DiffClassification,
     KeyspaceSnapshot,
     MigrationPlan,
+    MigrationTimings,
     SourceSnapshot,
     ValidationPolicy,
 )
@@ -100,6 +101,21 @@ def test_async_executor_with_validator():
     custom_validator = AsyncMigrationValidator()
     executor = AsyncMigrationExecutor(validator=custom_validator)
     assert executor.validator is custom_validator
+
+
+@pytest.mark.parametrize("executor_cls", [MigrationExecutor, AsyncMigrationExecutor])
+@pytest.mark.parametrize(
+    "indexing_seconds, expected_rate",
+    # 0.0 is what a sub-millisecond build rounds to: too fast to give a rate.
+    [(0.5, 4.0), (0.0, None), (None, None)],
+)
+def test_benchmark_summary_indexing_rate(executor_cls, indexing_seconds, expected_rate):
+    summary = executor_cls()._build_benchmark_summary(
+        _make_basic_plan(),
+        {},
+        MigrationTimings(initial_indexing_duration_seconds=indexing_seconds),
+    )
+    assert summary.documents_indexed_per_second == expected_rate
 
 
 @pytest.mark.asyncio

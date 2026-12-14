@@ -1,4 +1,3 @@
-import asyncio
 import json
 import time
 
@@ -224,28 +223,21 @@ def test_drop(cache, sample_embedding_data):
     assert not cache.exists_by_key(key)
 
 
-def test_ttl_expiration(cache_with_ttl, sample_embedding_data):
-    """Test that entries expire after TTL."""
+def test_default_ttl_applied(cache_with_ttl, sample_embedding_data, client):
+    """Test that entries take the cache's default TTL."""
     sample = sample_embedding_data[0]
 
-    # Add the entry
     key = cache_with_ttl.set(
         content=sample["content"],
         model_name=sample["model_name"],
         embedding=sample["embedding"],
     )
 
-    # Verify it exists
     assert cache_with_ttl.exists_by_key(key)
-
-    # Wait for it to expire (TTL is 2 seconds)
-    time.sleep(3)
-
-    # Verify it's gone
-    assert not cache_with_ttl.exists_by_key(key)
+    assert 0 < client.pttl(key) <= 2000
 
 
-def test_custom_ttl(cache, sample_embedding_data):
+def test_custom_ttl(cache, sample_embedding_data, client):
     """Test setting a custom TTL for a specific entry."""
     sample = sample_embedding_data[0]
 
@@ -257,14 +249,12 @@ def test_custom_ttl(cache, sample_embedding_data):
         ttl=1,
     )
 
-    # Verify it exists
-    assert cache.exists_by_key(key)
+    assert 0 < client.pttl(key) <= 1000
 
-    # Wait for it to expire
-    time.sleep(2)
-
-    # Verify it's gone
-    assert not cache.exists_by_key(key)
+    deadline = time.monotonic() + 5
+    while cache.exists_by_key(key):
+        assert time.monotonic() < deadline, "entry outlived its TTL"
+        time.sleep(0.1)
 
 
 def test_multiple_entries(cache, sample_embedding_data):
@@ -375,25 +365,18 @@ async def test_async_drop(cache, sample_embedding_data):
 
 
 @pytest.mark.asyncio
-async def test_async_ttl_expiration(cache_with_ttl, sample_embedding_data):
-    """Test that entries expire after TTL in async mode."""
+async def test_async_default_ttl_applied(cache_with_ttl, sample_embedding_data, client):
+    """Test that entries take the cache's default TTL in async mode."""
     sample = sample_embedding_data[0]
 
-    # Add the entry
     key = await cache_with_ttl.aset(
         content=sample["content"],
         model_name=sample["model_name"],
         embedding=sample["embedding"],
     )
 
-    # Verify it exists
     assert await cache_with_ttl.aexists_by_key(key)
-
-    # Wait for it to expire (TTL is 2 seconds)
-    await asyncio.sleep(3)
-
-    # Verify it's gone
-    assert not await cache_with_ttl.aexists_by_key(key)
+    assert 0 < client.pttl(key) <= 2000
 
 
 def test_entry_id_consistency(cache, sample_embedding_data):
@@ -689,7 +672,7 @@ def test_batch_operations_with_missing_data(cache):
     cache.mdrop([], "model")  # Should not raise errors
 
 
-def test_batch_with_ttl(cache_with_ttl, sample_embedding_data):
+def test_batch_with_ttl(cache_with_ttl, sample_embedding_data, client):
     """Test batch operations with TTL."""
     # Prepare batch items
     batch_items = []
@@ -706,26 +689,12 @@ def test_batch_with_ttl(cache_with_ttl, sample_embedding_data):
     # Store with default TTL (2 seconds from fixture)
     keys = cache_with_ttl.mset(batch_items)
 
-    # Verify all exist initially
-    exist_results = cache_with_ttl.mexists_by_keys(keys)
-    assert all(exist_results)
+    assert all(cache_with_ttl.mexists_by_keys(keys))
+    assert all(0 < client.pttl(key) <= 2000 for key in keys)
 
-    # Wait for TTL to expire
-    time.sleep(3)
-
-    # Verify all have expired
-    exist_results_after = cache_with_ttl.mexists_by_keys(keys)
-    assert not any(exist_results_after)
-
-    # Test with custom TTL override
-    keys = cache_with_ttl.mset(batch_items, ttl=5)  # 5 second TTL
-
-    # Wait for 3 seconds (beyond default but before custom TTL)
-    time.sleep(3)
-
-    # Should still exist with custom TTL
-    exist_results = cache_with_ttl.mexists_by_keys(keys)
-    assert all(exist_results)
+    # A per-call TTL overrides the default
+    keys = cache_with_ttl.mset(batch_items, ttl=5)
+    assert all(2000 < client.pttl(key) <= 5000 for key in keys)
 
 
 @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])

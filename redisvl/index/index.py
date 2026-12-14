@@ -30,7 +30,7 @@ from redis.cluster import RedisCluster
 from redis.exceptions import RedisClusterException
 
 from redisvl.query.hybrid import HybridQuery
-from redisvl.query.query import VectorQuery
+from redisvl.query.query import VectorQuery, VectorRangeQuery
 from redisvl.query.sql import SQLQuery
 from redisvl.redis.utils import (
     _keys_share_hash_tag,
@@ -53,7 +53,6 @@ if TYPE_CHECKING:
     from redis.commands.search.result import Result
     from redisvl.query.query import BaseQuery
 
-from redis.client import NEVER_DECODE
 from redis.commands.search.aggregation import AggregateRequest
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
@@ -92,13 +91,14 @@ from redisvl.redis.connection import (
 from redisvl.redis.constants import SVS_MIN_REDIS_VERSION
 from redisvl.schema import IndexSchema, StorageType
 from redisvl.schema.fields import (
+    VECTOR_DENORM_MAP,
     VECTOR_NORM_MAP,
     SVSVectorField,
     VectorDistanceMetric,
     VectorIndexAlgorithm,
 )
 from redisvl.utils.log import get_logger
-from redisvl.utils.redis_protocol import get_protocol_version
+from redisvl.utils.redis_protocol import get_search_options
 
 logger = get_logger(__name__)
 
@@ -111,9 +111,6 @@ def _parse_batch_search_result(
         "FT.SEARCH", result, query=query, duration=duration
     )
     return to_search_result(search, parsed_result, query, duration)
-
-
-_HYBRID_SEARCH_ERROR_MESSAGE = "Hybrid search is not available in this version of redis-py. Please upgrade to redis-py >= 7.1.0."
 
 
 REQUIRED_MODULES_FOR_INTROSPECTION = [
@@ -421,6 +418,31 @@ def _has_missing_field_payload(
     ):
         return query.DISTANCE_ID not in doc_dict
     return False
+
+
+def _prepare_query_params(query: BaseQuery, schema: IndexSchema) -> dict[str, Any]:
+    """Return query params with metric-aware range threshold denormalization.
+
+    Leaves ``query`` and its stored threshold untouched so a query instance can
+    be reused across indexes with different distance metrics.
+    """
+    params = query.params
+    if (
+        isinstance(query, VectorRangeQuery)
+        and query._normalize_vector_distance
+        and query._normalized_distance_threshold is not None
+    ):
+        field = schema.fields.get(query._vector_field_name)
+        metric = getattr(getattr(field, "attrs", None), "distance_metric", None)
+        denorm_fn = VECTOR_DENORM_MAP[metric.upper()] if metric is not None else None
+        if denorm_fn is not None:
+            params = {
+                **params,
+                query.DISTANCE_THRESHOLD_PARAM: denorm_fn(
+                    query._normalized_distance_threshold
+                ),
+            }
+    return params
 
 
 def process_results(
@@ -803,17 +825,6 @@ class BaseSearchIndex:
 
     def _validate_hybrid_query(self, query: Any) -> None:
         """Validate that a hybrid query can be executed."""
-        try:
-            from redis.commands.search.hybrid_result import (  # noqa: F401
-                HybridResult as _HybridResult,
-            )
-
-            from redisvl.query.hybrid import HybridQuery
-
-            del _HybridResult  # Only imported to check availability
-        except (ImportError, ModuleNotFoundError):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
-
         if not isinstance(query, HybridQuery):
             raise TypeError(f"query must be of type HybridQuery, got {type(query)}")
 
@@ -2091,9 +2102,7 @@ class SearchIndex(BaseSearchIndex):
         """
         all_results = []
         search = self._redis_client.ft(self.schema.index.name)
-        options = {}
-        if get_protocol_version(self._redis_client) not in ["3", 3]:
-            options[NEVER_DECODE] = True
+        options = get_search_options()
 
         for i in range(0, len(queries), batch_size):
             batch_queries = queries[i : i + batch_size]
@@ -2186,7 +2195,7 @@ class SearchIndex(BaseSearchIndex):
             List[Dict[str, Any]]: The search results ordered by combined score unless otherwise specified.
 
         Notes:
-            Hybrid search is only available in Redis 8.4.0+, and requires redis-py >= 7.1.0.
+            Hybrid search is only available in Redis 8.4.0+.
 
         See Also:
             - `FT.HYBRID command documentation <https://redis.io/docs/latest/commands/ft.hybrid>`_
@@ -2209,9 +2218,6 @@ class SearchIndex(BaseSearchIndex):
         index = self._redis_client.ft(self.schema.index.name)
         self._validate_hybrid_query(query)
 
-        if not hasattr(index, "hybrid_search"):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
-
         results = index.hybrid_search(
             query=query.query,
             combine_method=query.combination_method,
@@ -2231,7 +2237,11 @@ class SearchIndex(BaseSearchIndex):
     ) -> list[list[dict[str, Any]]]:
         """Execute a batch of queries and process results."""
         results = self.batch_search(
-            [(query.query, query.params) for query in queries], batch_size=batch_size
+            [
+                (query.query, _prepare_query_params(query, self.schema))
+                for query in queries
+            ],
+            batch_size=batch_size,
         )
         all_parsed = []
         for query, batch_results in zip(queries, results):
@@ -2248,7 +2258,9 @@ class SearchIndex(BaseSearchIndex):
             self._validate_query(query)
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
-        results = self.search(query.query, query_params=query.params)
+        results = self.search(
+            query.query, query_params=_prepare_query_params(query, self.schema)
+        )
         return process_results(results, query=query, schema=self.schema)
 
     def query(
@@ -3446,9 +3458,7 @@ class AsyncSearchIndex(BaseSearchIndex):
         all_results = []
         client = await self._get_client()
         search = client.ft(self.schema.index.name)
-        options = {}
-        if get_protocol_version(client) not in ["3", 3]:
-            options[NEVER_DECODE] = True
+        options = get_search_options()
 
         for i in range(0, len(queries), batch_size):
             batch_queries = queries[i : i + batch_size]
@@ -3544,7 +3554,7 @@ class AsyncSearchIndex(BaseSearchIndex):
             List[Dict[str, Any]]: The search results ordered by combined score unless otherwise specified.
 
         Notes:
-            Hybrid search is only available in Redis 8.4.0+, and requires redis-py >= 7.1.0.
+            Hybrid search is only available in Redis 8.4.0+.
 
         .. code-block:: python
 
@@ -3563,9 +3573,6 @@ class AsyncSearchIndex(BaseSearchIndex):
         client = await self._get_client()
         index = client.ft(self.schema.index.name)
         self._validate_hybrid_query(query)
-
-        if not hasattr(index, "hybrid_search"):
-            raise ImportError(_HYBRID_SEARCH_ERROR_MESSAGE)
 
         results = await index.hybrid_search(
             query=query.query,
@@ -3586,7 +3593,11 @@ class AsyncSearchIndex(BaseSearchIndex):
     ) -> list[list[dict[str, Any]]]:
         """Asynchronously execute a batch of queries and process results."""
         results = await self.batch_search(
-            [(query.query, query.params) for query in queries], batch_size=batch_size
+            [
+                (query.query, _prepare_query_params(query, self.schema))
+                for query in queries
+            ],
+            batch_size=batch_size,
         )
         all_parsed = []
         for query, batch_results in zip(queries, results):
@@ -3608,7 +3619,9 @@ class AsyncSearchIndex(BaseSearchIndex):
             self._validate_query(query)
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
-        results = await self.search(query.query, query_params=query.params)
+        results = await self.search(
+            query.query, query_params=_prepare_query_params(query, self.schema)
+        )
         return process_results(results, query=query, schema=self.schema)
 
     async def _sql_query(self, sql_query: SQLQuery) -> list[dict[str, Any]]:

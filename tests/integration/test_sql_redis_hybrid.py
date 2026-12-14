@@ -5,15 +5,13 @@ FT.HYBRID command and returns fused (text + vector) results through the normal
 index.query() path.
 
 Requires Redis 8.4+ (FT.HYBRID) and a sql-redis build with hybrid support.
-Tests skip automatically on older Redis (server version) or redis-py.
+Tests skip automatically on Redis servers older than 8.4.
 """
 
 import uuid
 
 import numpy as np
 import pytest
-from packaging.version import Version
-from redis import __version__ as redis_version
 
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.query import SQLQuery
@@ -21,9 +19,6 @@ from tests.conftest import (
     skip_if_redis_version_below,
     skip_if_redis_version_below_async,
 )
-
-REDIS_HYBRID_AVAILABLE = Version(redis_version) >= Version("7.1.0")
-SKIP_REASON = "Requires Redis >= 8.4.0 and redis-py>=7.1.0"
 
 
 def _hybrid_schema(index_name: str, worker_id: str, unique_id: str) -> dict:
@@ -112,7 +107,6 @@ def hybrid_index(redis_url, worker_id):
     index.delete(drop=True)
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 class TestSQLQueryHybridSearch:
     """SQL hybrid fusion search via hybrid_vector_search() -> FT.HYBRID."""
 
@@ -270,7 +264,6 @@ async def async_hybrid_index(redis_url, worker_id):
     await index.delete(drop=True)
 
 
-@pytest.mark.skipif(not REDIS_HYBRID_AVAILABLE, reason=SKIP_REASON)
 class TestAsyncSQLQueryHybridSearch:
     """Async hybrid fusion search via AsyncSearchIndex."""
 

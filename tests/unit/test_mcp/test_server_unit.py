@@ -12,17 +12,14 @@ from redisvl.mcp.tools.code import build_code_tool_spec
 
 
 class FakeClient:
-    def __init__(self):
+    def __init__(self, redis_version: str = "8.4.0"):
+        self.redis_version = redis_version
         self.info_calls = 0
 
     async def info(self, section: str):
         self.info_calls += 1
         assert section == "server"
-        return {"redis_version": "8.4.0"}
-
-    def ft(self, index_name: str):
-        assert index_name == "docs-index"
-        return SimpleNamespace(hybrid_search=object())
+        return {"redis_version": self.redis_version}
 
 
 class FakeIndex:
@@ -35,26 +32,19 @@ class FakeIndex:
 
 
 @pytest.mark.asyncio
-async def test_probe_native_hybrid_search_detects_support(monkeypatch):
+async def test_probe_native_hybrid_search_detects_support():
     client = FakeClient()
     index = FakeIndex(client)
-
-    monkeypatch.setattr("redisvl.mcp.server.redis_py_version", "7.1.0")
 
     assert await RedisVLMCPServer._probe_native_hybrid_search(index) is True
     assert client.info_calls == 1
 
 
 @pytest.mark.asyncio
-async def test_probe_native_hybrid_search_false_for_old_redis_py(monkeypatch):
-    client = FakeClient()
-    index = FakeIndex(client)
-
-    monkeypatch.setattr("redisvl.mcp.server.redis_py_version", "7.0.0")
+async def test_probe_native_hybrid_search_false_for_old_redis_server():
+    index = FakeIndex(FakeClient(redis_version="8.2.0"))
 
     assert await RedisVLMCPServer._probe_native_hybrid_search(index) is False
-    # Old redis-py short-circuits before querying the server.
-    assert client.info_calls == 0
 
 
 def _binding_runtime(
