@@ -202,6 +202,24 @@ def test_threshold_for_a_route_missing_from_the_stored_config_warns(caplog):
     assert "greeting" in caplog.text
 
 
+def test_threshold_for_a_route_unknown_to_this_router_is_not_saved():
+    router = _router_whose_config_save_raises(None)
+    json_client = router._index._redis_client.json.return_value
+    json_client.get.return_value = {
+        "routes": [
+            {"name": "greeting", "distance_threshold": 0.5},
+            {"name": "thanks", "distance_threshold": 0.5},
+        ],
+        "routing_config": {},
+    }
+    router.update_route_thresholds({"greeting": 0.7, "thanks": 0.9})
+    saved = json_client.set.call_args.args[2]["routes"]
+    assert {r["name"]: r["distance_threshold"] for r in saved} == {
+        "greeting": 0.7,
+        "thanks": 0.5,
+    }
+
+
 def test_route_invalid_threshold_negative():
     with pytest.raises(ValidationError) as excinfo:
         Route(

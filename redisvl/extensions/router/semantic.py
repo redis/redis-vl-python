@@ -384,7 +384,9 @@ class SemanticRouter(BaseModel):
         Thresholds follow the same rule as :class:`Route`: a real number in
         (0, 2]. Every value is checked before any is applied, so an invalid
         one leaves all thresholds unchanged. Names that match no route are
-        logged and skipped.
+        logged and skipped, in Redis as well as in this router, even if
+        another client has saved a route by that name; reload the router with
+        :meth:`from_existing` to update such a route.
 
         Only the named thresholds in the stored config are replaced: routes
         and settings that other clients saved are kept. The stored config is
@@ -412,11 +414,12 @@ class SemanticRouter(BaseModel):
             logger.warning(
                 f"Routes {sorted(unknown)} are not found in the SemanticRouter"
             )
-        if unknown == set(thresholds):
+            thresholds = {n: t for n, t in thresholds.items() if n not in unknown}
+        if not thresholds:
             return
 
         def patch(config: dict[str, Any]) -> None:
-            unsaved = set(thresholds) - unknown
+            unsaved = set(thresholds)
             for route_data in config["routes"]:
                 if route_data["name"] in thresholds:
                     route_data["distance_threshold"] = thresholds[route_data["name"]]
