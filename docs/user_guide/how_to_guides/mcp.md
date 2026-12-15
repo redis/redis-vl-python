@@ -43,6 +43,8 @@ Run the server over stdio (default):
 uvx --from 'redisvl[mcp]' rvl mcp --config /path/to/mcp.yaml
 ```
 
+`uvx` runs the server in a temporary environment of its own, so a provider extra installed with `pip` does not reach it. If your config uses a vectorizer, name its extra in `--from` as well, for example `uvx --from 'redisvl[mcp,openai]'`.
+
 Run it over Streamable HTTP for remote MCP clients. Binding to a non-loopback host (`--host 0.0.0.0`) requires either JWT authentication (see {doc}`mcp_authentication`) or the explicit `--allow-unauthenticated` flag; otherwise the server refuses to start:
 
 ```bash
@@ -116,7 +118,7 @@ Over stdio, the MCP client starts the server itself. Most clients take a JSON en
   "mcpServers": {
     "redisvl": {
       "command": "uvx",
-      "args": ["--from", "redisvl[mcp]", "rvl", "mcp", "--config", "/path/to/mcp.yaml"],
+      "args": ["--from", "redisvl[mcp,openai]", "rvl", "mcp", "--config", "/path/to/mcp.yaml"],
       "env": {
         "REDIS_URL": "redis://localhost:6379",
         "OPENAI_API_KEY": "<your-key>"
@@ -126,7 +128,7 @@ Over stdio, the MCP client starts the server itself. Most clients take a JSON en
 }
 ```
 
-Use an absolute path for `--config`, because the client may start the server from a different working directory. Add `--read-only` to the arguments when the assistant should only search. Include only the variables your config uses: the `OPENAI_API_KEY` entry matches the [example config](#example-config) below.
+Use an absolute path for `--config`, because the client may start the server from a different working directory. Add `--read-only` to the arguments when the assistant should only search. Include only the variables your config uses: the `OPENAI_API_KEY` entry and the `openai` extra match the [example config](#example-config) below. For another vectorizer provider, name its extra in `--from` instead, such as `redisvl[mcp,cohere]`.
 
 ## Connect a Remote MCP Client
 
