@@ -115,7 +115,7 @@ def test_multiple_query(semantic_router):
     assert matches[0].name == "greeting"
 
 
-def test_update_routing_config(semantic_router):
+def test_update_routing_config(semantic_router, client):
     new_config = RoutingConfig(max_k=27, aggregation_method="min")
     semantic_router.update_routing_config(new_config)
     assert semantic_router.routing_config.max_k == 27
@@ -123,6 +123,39 @@ def test_update_routing_config(semantic_router):
         semantic_router.routing_config.aggregation_method
         == DistanceAggregationMethod.min
     )
+    reloaded = SemanticRouter.from_existing(
+        name=semantic_router.name, redis_client=client
+    )
+    assert reloaded.routing_config.max_k == 27
+    assert reloaded.routing_config.aggregation_method == DistanceAggregationMethod.min
+
+
+def test_update_route_thresholds_survives_from_existing(semantic_router, client):
+    semantic_router.update_route_thresholds({"greeting": 0.7, "nope": 0.1})
+    reloaded = SemanticRouter.from_existing(
+        name=semantic_router.name, redis_client=client
+    )
+    assert reloaded.route_thresholds == {"greeting": 0.7, "farewell": 0.2}
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        lambda r: r.update_route_thresholds({"greeting": 0.6}),
+        lambda r: r.update_routing_config(RoutingConfig(max_k=3)),
+    ],
+    ids=["thresholds", "routing_config"],
+)
+def test_config_update_keeps_routes_saved_by_another_router(
+    semantic_router, client, update
+):
+    stale = SemanticRouter.from_existing(name=semantic_router.name, redis_client=client)
+    semantic_router.add_route(Route(name="thanks", references=["thank you"]))
+    update(stale)
+    reloaded = SemanticRouter.from_existing(
+        name=semantic_router.name, redis_client=client
+    )
+    assert set(reloaded.route_names) == {"greeting", "farewell", "thanks"}
 
 
 def test_vector_query(semantic_router):
