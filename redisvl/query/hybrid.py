@@ -136,6 +136,13 @@ class HybridQuery:
             ValueError: If `vector_search_method` is "KNN" and `knn_k` is not provided.
             ValueError: If `vector_search_method` is "RANGE" and `range_radius` is not provided.
         """
+        # Kept so that the index can check the runtime parameters against
+        # the vector field's algorithm before sending the query.
+        self._vector_field_name = vector_field_name
+        self._vector_search_method = vector_search_method
+        self._knn_ef_runtime = knn_ef_runtime
+        self._range_epsilon = range_epsilon
+
         self.postprocessing_config = HybridPostProcessingConfig()
         if num_results:
             self.postprocessing_config.limit(offset=0, num=num_results)

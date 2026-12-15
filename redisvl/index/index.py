@@ -102,6 +102,34 @@ from redisvl.utils.redis_protocol import get_search_options
 
 logger = get_logger(__name__)
 
+_VECTOR_RUNTIME_PARAMS_SET_ON_QUERIES = (
+    "ef_runtime",
+    "epsilon",
+    "search_window_size",
+    "use_search_history",
+    "search_buffer_capacity",
+)
+
+# The runtime parameters Redis accepts, by search kind and vector algorithm.
+# Measured on Redis 8.4 and 8.10, on hash and JSON storage: Redis rejects any
+# other parameter with "Invalid option" or "Invalid attribute", naming neither
+# the parameter nor the field. Range queries accept none of the SVS-VAMANA
+# parameters, which Redis documents as applying to KNN searches only.
+_VECTOR_RUNTIME_PARAMS: dict[str, dict[VectorIndexAlgorithm, frozenset[str]]] = {
+    "KNN": {
+        VectorIndexAlgorithm.FLAT: frozenset(),
+        VectorIndexAlgorithm.HNSW: frozenset({"ef_runtime"}),
+        VectorIndexAlgorithm.SVS_VAMANA: frozenset(
+            {"search_window_size", "use_search_history", "search_buffer_capacity"}
+        ),
+    },
+    "range": {
+        VectorIndexAlgorithm.FLAT: frozenset(),
+        VectorIndexAlgorithm.HNSW: frozenset({"epsilon"}),
+        VectorIndexAlgorithm.SVS_VAMANA: frozenset({"epsilon"}),
+    },
+}
+
 
 def _parse_batch_search_result(
     search: Any, result: Any, query: Any, duration: float
@@ -786,14 +814,24 @@ class BaseSearchIndex:
                 num_results,
             )
 
+    def _check_query(self, query: BaseQuery) -> None:
+        """Validate a query, prefixing any validation error with "Invalid query"."""
+        try:
+            self._validate_query(query)
+        except QueryValidationError as e:
+            raise QueryValidationError(f"Invalid query: {str(e)}") from e
+
     def _validate_query(self, query: BaseQuery) -> None:
         """Validate a query."""
-        if isinstance(query, VectorQuery):
-            field = self.schema.fields[query._vector_field_name]
-            if query.ef_runtime and field.attrs.algorithm != VectorIndexAlgorithm.HNSW:  # type: ignore
-                raise QueryValidationError(
-                    "Vector field using 'flat' algorithm does not support EF_RUNTIME query parameter."
-                )
+        if isinstance(query, (VectorQuery, VectorRangeQuery)):
+            self._validate_vector_runtime_params(
+                query._vector_field_name,
+                "KNN" if isinstance(query, VectorQuery) else "range",
+                {
+                    name: getattr(query, name, None)
+                    for name in _VECTOR_RUNTIME_PARAMS_SET_ON_QUERIES
+                },
+            )
 
         # Warn if using query-time stopwords with index-level STOPWORDS 0
         if isinstance(query, (TextQuery, AggregateHybridQuery)):
@@ -827,6 +865,44 @@ class BaseSearchIndex:
         """Validate that a hybrid query can be executed."""
         if not isinstance(query, HybridQuery):
             raise TypeError(f"query must be of type HybridQuery, got {type(query)}")
+        if query._vector_search_method == "KNN":
+            self._validate_vector_runtime_params(
+                query._vector_field_name,
+                "KNN",
+                {"ef_runtime": query._knn_ef_runtime},
+            )
+        elif query._vector_search_method == "RANGE":
+            self._validate_vector_runtime_params(
+                query._vector_field_name,
+                "range",
+                {"epsilon": query._range_epsilon},
+            )
+
+    def _validate_vector_runtime_params(
+        self,
+        field_name: str,
+        search_kind: str,
+        params: dict[str, Any],
+    ) -> None:
+        """Reject runtime parameters that the field's algorithm doesn't accept.
+
+        ``params`` maps each runtime parameter to the query's value for it;
+        ``None`` means the query doesn't set it. A field the schema doesn't
+        define as a vector is left for Redis to report.
+        """
+        field = self.schema.fields.get(field_name)
+        algorithm = getattr(getattr(field, "attrs", None), "algorithm", None)
+        if algorithm not in _VECTOR_RUNTIME_PARAMS[search_kind]:
+            return
+        supported = _VECTOR_RUNTIME_PARAMS[search_kind][algorithm]
+        for param, value in params.items():
+            if value is not None and param not in supported:
+                allowed = ", ".join(sorted(supported)) or "none"
+                raise QueryValidationError(
+                    f"{param} is not supported in {search_kind} queries on vector field "
+                    f"'{field_name}', which uses the '{algorithm.value}' "
+                    f"algorithm. Supported runtime parameters: {allowed}."
+                )
 
     @property
     def name(self) -> str:
@@ -2215,8 +2291,8 @@ class SearchIndex(BaseSearchIndex):
             results = index.query(hybrid_query)
 
         """
-        index = self._redis_client.ft(self.schema.index.name)
         self._validate_hybrid_query(query)
+        index = self._redis_client.ft(self.schema.index.name)
 
         results = index.hybrid_search(
             query=query.query,
@@ -2236,6 +2312,8 @@ class SearchIndex(BaseSearchIndex):
         self, queries: Sequence[BaseQuery], batch_size: int = 10
     ) -> list[list[dict[str, Any]]]:
         """Execute a batch of queries and process results."""
+        for query in queries:
+            self._check_query(query)
         results = self.batch_search(
             [
                 (query.query, _prepare_query_params(query, self.schema))
@@ -2254,10 +2332,7 @@ class SearchIndex(BaseSearchIndex):
 
     def _query(self, query: BaseQuery) -> list[dict[str, Any]]:
         """Execute a query and process results."""
-        try:
-            self._validate_query(query)
-        except QueryValidationError as e:
-            raise QueryValidationError(f"Invalid query: {str(e)}") from e
+        self._check_query(query)
         results = self.search(
             query.query, query_params=_prepare_query_params(query, self.schema)
         )
@@ -3570,9 +3645,9 @@ class AsyncSearchIndex(BaseSearchIndex):
             results = await async_index.query(hybrid_query)
 
         """
+        self._validate_hybrid_query(query)
         client = await self._get_client()
         index = client.ft(self.schema.index.name)
-        self._validate_hybrid_query(query)
 
         results = await index.hybrid_search(
             query=query.query,
@@ -3592,6 +3667,8 @@ class AsyncSearchIndex(BaseSearchIndex):
         self, queries: list[BaseQuery], batch_size: int = 10
     ) -> list[list[dict[str, Any]]]:
         """Asynchronously execute a batch of queries and process results."""
+        for query in queries:
+            self._check_query(query)
         results = await self.batch_search(
             [
                 (query.query, _prepare_query_params(query, self.schema))
@@ -3615,10 +3692,7 @@ class AsyncSearchIndex(BaseSearchIndex):
 
     async def _query(self, query: BaseQuery) -> list[dict[str, Any]]:
         """Asynchronously execute a query and process results."""
-        try:
-            self._validate_query(query)
-        except QueryValidationError as e:
-            raise QueryValidationError(f"Invalid query: {str(e)}") from e
+        self._check_query(query)
         results = await self.search(
             query.query, query_params=_prepare_query_params(query, self.schema)
         )
