@@ -9,6 +9,7 @@ from redis.exceptions import NoPermissionError
 from redisvl.exceptions import QueryValidationError, RedisSearchError, RedisVLError
 from redisvl.index import SearchIndex
 from redisvl.query import TextQuery, VectorQuery
+from redisvl.query.filter import Text
 from redisvl.query.query import FilterQuery
 from redisvl.redis.connection import RedisConnectionFactory
 from redisvl.redis.utils import array_to_buffer, convert_bytes
@@ -176,6 +177,59 @@ def test_search_index_from_existing_complex(client, redis_test_name):
         # Vector field may not be present on older Redis versions
         if "user_embedding" in index2.schema.fields:
             assert index2.schema.fields["user_embedding"].type == "vector"
+    finally:
+        index.delete(drop=True)
+
+
+@pytest.mark.parametrize("storage", ["hash", "json"])
+def test_search_index_from_existing_alias_and_geoshape(
+    client, redis_test_name, storage, caplog
+):
+    """An aliased field keeps its attribute name; a GEOSHAPE field is skipped."""
+    name = redis_test_name(f"alias_geoshape_{storage}")
+    root = "$." if storage == "json" else ""
+    client.execute_command(
+        "FT.CREATE", name, "ON", storage.upper(), "PREFIX", "1", f"{name}:",
+        "SCHEMA", f"{root}sku", "AS", "sku_text", "TEXT",
+        f"{root}loc", "AS", "loc", "GEOSHAPE",
+    )  # fmt: skip
+    if storage == "json":
+        client.json().set(f"{name}:1", "$", {"sku": "widget", "loc": "POINT(1 1)"})
+    else:
+        client.hset(f"{name}:1", mapping={"sku": "widget", "loc": "POINT(1 1)"})
+
+    try:
+        with caplog.at_level("WARNING"):
+            index = SearchIndex.from_existing(name, redis_client=client)
+
+        assert list(index.schema.fields) == ["sku_text"]
+        assert "GEOSHAPE" in caplog.text
+        query = FilterQuery(Text("sku_text") == "widget", return_fields=["id"])
+        assert len(index.query(query)) == 1
+    finally:
+        client.ft(name).dropindex(delete_documents=True)
+
+
+def test_search_index_from_existing_key_separator(client, redis_test_name):
+    """Redis does not store the key separator, so the caller supplies it."""
+    index = SearchIndex.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("key_sep"),
+                "prefix": redis_test_name("key_sep"),
+                "key_separator": "|",
+            },
+            "fields": [{"name": "t", "type": "tag"}],
+        },
+        redis_client=client,
+    )
+    index.create(overwrite=True, drop=True)
+
+    try:
+        loaded = SearchIndex.from_existing(
+            index.name, redis_client=client, key_separator="|"
+        )
+        assert loaded.key("1") == index.key("1")
     finally:
         index.delete(drop=True)
 

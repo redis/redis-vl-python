@@ -1118,6 +1118,7 @@ class SearchIndex(BaseSearchIndex):
         name: str,
         redis_client: SyncRedisClient | None = None,
         redis_url: str | None = None,
+        key_separator: str | None = None,
         **kwargs,
     ):
         """
@@ -1129,6 +1130,11 @@ class SearchIndex(BaseSearchIndex):
                 instantiated redis client.
             redis_url (Optional[str]): The URL of the Redis server to
                 connect to.
+            key_separator (Optional[str]): The separator between the prefix
+                and the ID in the index's keys. Redis does not store it, so
+                pass it when the index was created with a separator other
+                than the default ``":"``; otherwise the returned index
+                builds different keys from the same IDs.
             owns_client (Optional[bool], optional): Whether the index closes
                 the client. Defaults to True when this method created the
                 client from `redis_url`, and False when you supplied one.
@@ -1168,6 +1174,8 @@ class SearchIndex(BaseSearchIndex):
         # Fetch index info and convert to schema
         index_info = cls._info(name, redis_client)
         schema_dict = convert_index_info_to_schema(index_info)
+        if key_separator is not None:
+            schema_dict["index"]["key_separator"] = key_separator
         schema = IndexSchema.from_dict(schema_dict)
         if created_redis_client:
             # An explicit owns_client=None means "infer", and __init__ infers
@@ -2595,6 +2603,7 @@ class AsyncSearchIndex(BaseSearchIndex):
         name: str,
         redis_client: AsyncRedisClient | None = None,
         redis_url: str | None = None,
+        key_separator: str | None = None,
         **kwargs,
     ):
         """
@@ -2606,6 +2615,11 @@ class AsyncSearchIndex(BaseSearchIndex):
                 instantiated redis client.
             redis_url (Optional[str]): The URL of the Redis server to
                 connect to.
+            key_separator (Optional[str]): The separator between the prefix
+                and the ID in the index's keys. Redis does not store it, so
+                pass it when the index was created with a separator other
+                than the default ``":"``; otherwise the returned index
+                builds different keys from the same IDs.
             owns_client (Optional[bool], optional): Whether the index closes
                 the client. Defaults to True when this method created the
                 client from `redis_url`, and False when you supplied one.
@@ -2653,6 +2667,8 @@ class AsyncSearchIndex(BaseSearchIndex):
         # Fetch index info and convert to schema
         index_info = await cls._info(name, redis_client)
         schema_dict = convert_index_info_to_schema(index_info)
+        if key_separator is not None:
+            schema_dict["index"]["key_separator"] = key_separator
         schema = IndexSchema.from_dict(schema_dict)
         if created_redis_client:
             # An explicit owns_client=None means "infer", and __init__ infers

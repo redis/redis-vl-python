@@ -38,6 +38,7 @@ from redisvl.redis.constants import (
     SVS_MIN_SEARCH_VERSION,
 )
 from redisvl.redis.utils import convert_bytes, is_cluster_url, make_dict
+from redisvl.schema.fields import FieldTypes
 from redisvl.types import AsyncRedisClient, SyncRedisClient
 from redisvl.utils.log import get_logger
 
@@ -547,6 +548,9 @@ _VECTOR_PARAM_KEYS = frozenset(
 )
 
 
+_SUPPORTED_FIELD_TYPES = frozenset(field_type.value for field_type in FieldTypes)
+
+
 def normalize_index_fields(index_info: dict[str, Any]) -> list[dict[str, Any]]:
     """Return FT.INFO field entries in mapping form."""
     return [
@@ -851,16 +855,25 @@ def convert_index_info_to_schema(index_info: dict[str, Any]) -> dict[str, Any]:
 
     normalized_fields = normalize_index_fields(index_info)
     for field_attrs, normalized_field in zip(index_fields, normalized_fields):
-        # parse field info
-        name = (
-            normalized_field["identifier"]
-            if storage_type == "hash"
-            else normalized_field["attribute"]
-        )
+        # The attribute is the name queries use; the identifier is the hash
+        # field or JSON path the value is read from. They differ under AS.
+        name = normalized_field["attribute"]
+        identifier = normalized_field["identifier"]
         field_type = normalized_field["type"]
+        if field_type.lower() not in _SUPPORTED_FIELD_TYPES:
+            logger.warning(
+                "Skipping field %r of index %r: RedisVL does not support the "
+                "%s field type. The recovered schema is incomplete, and "
+                "recreating the index from it (e.g. create(overwrite=True)) "
+                "drops this field.",
+                name,
+                index_name,
+                field_type,
+            )
+            continue
         field = {"name": name, "type": field_type.lower()}
-        if storage_type == "json":
-            field["path"] = normalized_field["identifier"]
+        if storage_type == "json" or identifier != name:
+            field["path"] = identifier
         # parse field attrs
         if field_type == "VECTOR":
             attrs = parse_vector_attrs(
