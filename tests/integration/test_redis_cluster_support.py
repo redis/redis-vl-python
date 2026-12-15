@@ -448,3 +448,69 @@ async def test_embeddings_cache_aclear_multipage_cluster(
         await _adrop_keys(cluster_client, f"{name}:*")
         await _adrop_keys(cluster_client, f"{noise_prefix}:*")
         await cluster_client.aclose()
+
+
+@pytest.mark.requires_cluster
+def test_search_index_drop_documents_cross_slot(redis_cluster_url, redis_test_name):
+    """Test that SearchIndex.drop_documents deletes keys across different hash slots."""
+    schema = IndexSchema.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("test_cluster_drop_docs"),
+                "prefix": redis_test_name("test_drop_docs"),
+            },
+            "fields": [{"name": "name", "type": "text"}],
+        }
+    )
+    cluster_client = RedisCluster.from_url(redis_cluster_url)
+    index = SearchIndex(schema=schema, redis_client=cluster_client)
+    try:
+        index.create(overwrite=True, drop=True)
+        index.load(
+            [
+                {"id": "{slot_a}:1", "name": "alpha"},
+                {"id": "{slot_b}:2", "name": "beta"},
+            ],
+            id_field="id",
+        )
+        dropped = index.drop_documents(["{slot_a}:1", "{slot_b}:2"])
+        assert dropped == 2
+        assert index.fetch("{slot_a}:1") is None
+        assert index.fetch("{slot_b}:2") is None
+    finally:
+        index.delete(drop=True)
+
+
+@pytest.mark.requires_cluster
+@pytest.mark.asyncio
+async def test_async_search_index_drop_documents_cross_slot(
+    redis_cluster_url, redis_test_name
+):
+    """Test that AsyncSearchIndex.drop_documents deletes keys across different hash slots."""
+    schema = IndexSchema.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("test_async_cluster_drop_docs"),
+                "prefix": redis_test_name("test_async_drop_docs"),
+            },
+            "fields": [{"name": "name", "type": "text"}],
+        }
+    )
+    cluster_client = AsyncRedisCluster.from_url(redis_cluster_url)
+    index = AsyncSearchIndex(schema=schema, redis_client=cluster_client)
+    try:
+        await index.create(overwrite=True, drop=True)
+        await index.load(
+            [
+                {"id": "{slot_a}:1", "name": "alpha"},
+                {"id": "{slot_b}:2", "name": "beta"},
+            ],
+            id_field="id",
+        )
+        dropped = await index.drop_documents(["{slot_a}:1", "{slot_b}:2"])
+        assert dropped == 2
+        assert await index.fetch("{slot_a}:1") is None
+        assert await index.fetch("{slot_b}:2") is None
+    finally:
+        await index.delete(drop=True)
+        await cluster_client.aclose()
