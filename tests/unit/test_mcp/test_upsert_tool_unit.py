@@ -636,14 +636,23 @@ async def test_registered_upsert_tool_rejects_deprecated_embed_text_field_argume
 
 @pytest.mark.asyncio
 async def test_upsert_records_stores_aliased_hash_fields_under_their_hash_field():
-    """An aliased hash field (``emb AS embedding``) is written to ``emb``."""
+    """Aliased hash fields are validated by name and written to their hash field."""
     server = FakeServer(storage_type="hash")
     server.index.schema.fields["embedding"].path = "emb"
+    server.index.schema.fields["category"].path = "cat"
 
     await upsert_records(
-        server, records=[{"id": "alpha", "content": "alpha doc"}], id_field="id"
+        server,
+        records=[{"category": "alpha", "content": "alpha doc"}],
+        id_field="category",
     )
+    with pytest.raises(RedisVLMCPError):
+        await upsert_records(
+            server,
+            records=[{"category": 5, "content": "x", "embedding": [1.0, 1.0, 1.0]}],
+        )
 
-    loaded = server.index.load_calls[0]["data"][0]
-    assert "embedding" not in loaded
-    assert loaded["emb"] == array_to_buffer([1.0, 1.0, 1.0], "float32")
+    load = server.index.load_calls[0]
+    assert load["id_field"] == "cat"
+    assert load["data"][0]["cat"] == "alpha" and "category" not in load["data"][0]
+    assert load["data"][0]["emb"] == array_to_buffer([1.0, 1.0, 1.0], "float32")
