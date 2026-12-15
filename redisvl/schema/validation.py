@@ -140,8 +140,9 @@ class SchemaModelGenerator:
                             if not TypeInferrer._is_geographic(point):
                                 raise ValueError(
                                     f"Geo field '{fname}' value '{point}' is not a "
-                                    "'longitude,latitude' pair Redis can index, "
-                                    "e.g. '-122.4194,37.7749', with longitude in "
+                                    "valid 'longitude,latitude' pair, e.g. "
+                                    "'-122.4194,37.7749', with no surrounding "
+                                    "whitespace, longitude in "
                                     f"{list(GEO_LONGITUDE_RANGE)} and latitude in "
                                     f"{list(GEO_LATITUDE_RANGE)}"
                                 )

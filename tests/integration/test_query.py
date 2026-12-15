@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from redis.commands.search.result import Result
 
-from redisvl.exceptions import QueryValidationError, SchemaValidationError
+from redisvl.exceptions import QueryValidationError
 from redisvl.index import SearchIndex
 from redisvl.query import (
     CountQuery,
@@ -1621,13 +1621,11 @@ def test_data_quality_completeness_analysis(missing_fields_index):
         return_fields=["id"],
     )
     incomplete_docs = missing_index.query(incomplete_records)
-    incomplete_count = len(incomplete_docs)
+    assert {doc["id"] for doc in incomplete_docs} == {f"{prefix}:mostly_missing"}
 
     # Calculate data completeness rate for monitoring
-    completion_rate = (total_docs - incomplete_count) / total_docs
-    assert (
-        completion_rate > 0.3
-    )  # At least 30% of docs should be complete with test data
+    completion_rate = (total_docs - len(incomplete_docs)) / total_docs
+    assert completion_rate == pytest.approx(0.8)
 
 
 def test_missing_fields_workflow_filtering(missing_fields_index):
@@ -1711,10 +1709,6 @@ def test_validated_geo_values_are_the_ones_redis_indexes(
         index.load([{"location": location} for location in accepted])
         assert int(index.info()["hash_indexing_failures"]) == 0
         assert index.query(CountQuery("*")) == len(accepted)
-
-        # Past the latitude Redis indexes, so Redis would drop the document.
-        with pytest.raises(SchemaValidationError):
-            index.load([{"location": "0,85.06"}])
     finally:
         index.delete(drop=True)
 

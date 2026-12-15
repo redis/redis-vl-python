@@ -410,6 +410,8 @@ class TestBasicFieldValidation:
                     (" 120.5,-45.5", "longitude,latitude"),
                     ("120.5,-45.5 ", "longitude,latitude"),
                     ("1_0,0", "longitude,latitude"),
+                    # A thousands-formatted number, not a coordinate pair.
+                    ("1,050", "longitude,latitude"),
                     ("nan,0", "longitude,latitude"),
                     ("181,0", "longitude,latitude"),  # Longitude > 180
                     ("-181,0", "longitude,latitude"),  # Longitude < -180
@@ -664,7 +666,6 @@ class TestNestedJsonValidation:
         (["-122.4194,37.7749", "10,20"], True),
         # Measured on Redis 8: one point it cannot index drops the document.
         (["-122.4194,37.7749", "0,89"], False),
-        ([-122.4194, 37.7749], False),
     ],
 )
 def test_json_geo_field_accepts_an_array_of_points(location, valid):

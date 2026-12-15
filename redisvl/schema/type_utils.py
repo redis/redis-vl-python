@@ -16,12 +16,15 @@ class TypeInferrer:
     # and 8.12, hash and JSON alike, every string this matches is indexed when
     # its coordinates are in range. Outer whitespace is refused because 8.4
     # drops a value with a leading space or any trailing whitespace; whitespace
-    # after the comma is indexed by both. A match is required before `float()`
-    # because Python also reads non-ASCII digits, underscores, `nan` and `inf`.
+    # after the comma is indexed by both. A leading zero before another digit
+    # is refused, though Redis reads it, so that `infer` does not take a
+    # thousands-formatted number such as "1,050" for a coordinate pair. A match
+    # is required before `float()` because Python also reads non-ASCII digits,
+    # underscores, `nan` and `inf`.
     GEO_PATTERN = re.compile(
-        r"\A(?P<lon>[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?),"
+        r"\A(?P<lon>[-+]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?),"
         r"[ \t\n\r\f\v]*"
-        r"(?P<lat>[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)\Z"
+        r"(?P<lat>[-+]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)\Z"
     )
 
     TYPE_METHOD_MAP = {

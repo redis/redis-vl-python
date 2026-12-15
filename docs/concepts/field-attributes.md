@@ -250,7 +250,7 @@ Geo fields store geographic coordinates for location-based queries.
 
 Geo fields support the common attributes (`sortable`, `no_index`, `index_missing`) but have no geo-specific attributes. The field value should be a string in `"longitude,latitude"` format, such as `"-122.4194,37.7749"`. With JSON storage it may also be an array of such strings, one per point.
 
-Redis indexes longitudes from -180 to 180 and latitudes only from -85.05112878 to 85.05112878. It silently leaves out of the index a document whose location is outside that range, or that has whitespace before or after the coordinates, so `validate_on_load=True` refuses those values, and `GeoRadius` refuses a query centre outside the same range.
+Redis indexes longitudes from -180 to 180 and latitudes only from -85.05112878 to 85.05112878, and silently leaves out of the index a document whose location is outside that range. Redis 8.4 also leaves out a location with a leading space or trailing whitespace. `validate_on_load=True` refuses all of these values, and any whitespace before or after the coordinates, and `GeoRadius` refuses a query centre outside the same range.
 
 ```yaml
 - name: location
