@@ -83,6 +83,10 @@ Other Index-Level Options
 - ``score`` and ``score_field``: the default document score between 0 and 1, and a field holding each document's score (``SCORE``, ``SCORE_FIELD``)
 - ``index_all``: ``True`` sends ``INDEXALL ENABLE`` (Redis 8.0 or later), which keeps a list of live document IDs for wildcard queries
 
+An option set to its Redis default (``language="english"``, ``score=1.0``,
+``index_all=False``) is stored as ``None``, and ``language`` is stored in lower
+case, as ``FT.INFO`` reports it.
+
 :meth:`SearchIndex.from_existing` reads these options back from ``FT.INFO``, so
 recreating an index from the returned schema keeps them.
 

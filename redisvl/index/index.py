@@ -149,10 +149,10 @@ def _index_definition(schema: IndexSchema, index_type: Any) -> IndexDefinition:
         score=info.score,
         index_type=index_type,
     )
-    if info.index_all is not None:
+    if info.index_all:
         # redis-py's IndexDefinition has no INDEXALL argument, and FT.CREATE
         # accepts it anywhere before SCHEMA.
-        definition.args += ["INDEXALL", "ENABLE" if info.index_all else "DISABLE"]
+        definition.args += ["INDEXALL", "ENABLE"]
     return definition
 
 

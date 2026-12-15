@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Literal, Self
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from redis.commands.search.field import Field as RedisField
 
 from redisvl.schema.fields import BaseField, FieldFactory
@@ -92,6 +92,27 @@ class IndexInfo(BaseModel):
     """Whether Redis keeps a separate list of live document IDs for wildcard
     queries (FT.CREATE ``INDEXALL ENABLE``, Redis 8.0 or later). None (default)
     uses the Redis default, which is disabled."""
+
+    # FT.INFO reports the language in lower case and cannot tell an explicit
+    # default from an omitted one, so each default is stored as None. Two
+    # schemas that create the same index then compare equal, including one
+    # read back by SearchIndex.from_existing.
+    @field_validator("language")
+    @classmethod
+    def _normalize_language(cls, language: str | None) -> str | None:
+        if language is None or language.lower() == "english":
+            return None
+        return language.lower()
+
+    @field_validator("score")
+    @classmethod
+    def _normalize_score(cls, score: float | None) -> float | None:
+        return None if score == 1.0 else score
+
+    @field_validator("index_all")
+    @classmethod
+    def _normalize_index_all(cls, index_all: bool | None) -> bool | None:
+        return True if index_all else None
 
 
 class IndexSchema(BaseModel):

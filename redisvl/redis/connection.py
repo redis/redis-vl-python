@@ -560,9 +560,8 @@ def _index_options_from_definition(
 ) -> dict[str, Any]:
     """Return the FT.CREATE index options that FT.INFO reports, as IndexInfo keys.
 
-    FT.INFO omits ``default_language`` when it is English and always reports
-    ``default_score`` and ``indexes_all``, so values equal to the Redis
-    default are left out and the schema keeps its None default.
+    IndexInfo stores the Redis defaults, which FT.INFO reports for the score
+    and INDEXALL, as None.
     """
     options: dict[str, Any] = {}
     for info_key, schema_key in (
@@ -574,11 +573,10 @@ def _index_options_from_definition(
         if index_definition.get(info_key) is not None:
             options[schema_key] = index_definition[info_key]
     # RESP2 reports the score as a string and RESP3 as a float.
-    score = index_definition.get("default_score")
-    if score is not None and float(score) != 1.0:
-        options["score"] = float(score)
-    if str(index_definition.get("indexes_all", "")).lower() == "true":
-        options["index_all"] = True
+    if index_definition.get("default_score") is not None:
+        options["score"] = float(index_definition["default_score"])
+    if "indexes_all" in index_definition:
+        options["index_all"] = str(index_definition["indexes_all"]).lower() == "true"
     return options
 
 

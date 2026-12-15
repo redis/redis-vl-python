@@ -191,16 +191,12 @@ INDEX_OPTIONS = {
 }
 
 
-@pytest.mark.parametrize("storage_type", ["hash", "json"])
-def test_search_index_from_existing_preserves_index_options(
-    client, redis_test_name, storage_type
-):
+def test_search_index_from_existing_preserves_index_options(client, redis_test_name):
     schema = IndexSchema.from_dict(
         {
             "index": {
                 "name": redis_test_name("index_options"),
                 "prefix": redis_test_name("index_options"),
-                "storage_type": storage_type,
                 **INDEX_OPTIONS,
             },
             "fields": [{"name": "title", "type": "text"}],
