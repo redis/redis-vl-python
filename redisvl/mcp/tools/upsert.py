@@ -247,6 +247,11 @@ def _prepare_record_for_storage(
             prepared[vector_field_name],
             _vector_dtype(rt),
         )
+    # Records name fields as queries do; an aliased hash field (``path AS
+    # name``) is stored under its hash field, or the index never sees it.
+    for name, field in index.schema.fields.items():
+        if field.path and name in prepared and field.path not in prepared:
+            prepared[field.path] = prepared.pop(name)
     # Run the storage's own encodability check now, before load, so a value a
     # hash cannot hold is the caller's invalid_request rather than a TypeError
     # that load raises while it builds the write pipeline.

@@ -282,20 +282,24 @@ def validate_object(schema: IndexSchema, obj: dict[str, Any]) -> dict[str, Any]:
                     flat_obj[field_name] = value
             elif field_name in obj:
                 flat_obj[field_name] = obj[field_name]
-        aliases = {}
+        aliased: dict[str, str] = {}
     else:
         # A hash field indexed under another name (``path AS name``) is
-        # validated as that name and written back under its hash field.
-        aliases = {
-            field.path: field_name
+        # validated as that name, from its hash field, so one hash field
+        # indexed twice is checked against both definitions.
+        aliased = {
+            field_name: field.path
             for field_name, field in schema.fields.items()
-            if field.path
+            if field.path and field.path in obj and field_name not in obj
         }
-        flat_obj = {aliases.get(key, key): value for key, value in obj.items()}
+        flat_obj = {**obj, **{name: obj[path] for name, path in aliased.items()}}
 
     # Validate against model
     validated = model_class.model_validate(flat_obj).model_dump(exclude_none=True)
-    if not aliases:
-        return validated
-    hash_fields = {name: path for path, name in aliases.items()}
-    return {hash_fields.get(key, key): value for key, value in validated.items()}
+    # Write an aliased value back to its hash field, unless that hash field is
+    # also a field of its own, which validated it directly.
+    for name, path in aliased.items():
+        value = validated.pop(name, None)
+        if value is not None and path not in schema.fields:
+            validated[path] = value
+    return validated

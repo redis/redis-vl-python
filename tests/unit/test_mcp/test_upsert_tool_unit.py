@@ -632,3 +632,18 @@ async def test_registered_upsert_tool_rejects_deprecated_embed_text_field_argume
 
     with pytest.raises(TypeError):
         await tool_fn(records=[{"content": "alpha doc"}], embed_text_field="content")
+
+
+@pytest.mark.asyncio
+async def test_upsert_records_stores_aliased_hash_fields_under_their_hash_field():
+    """An aliased hash field (``emb AS embedding``) is written to ``emb``."""
+    server = FakeServer(storage_type="hash")
+    server.index.schema.fields["embedding"].path = "emb"
+
+    await upsert_records(
+        server, records=[{"id": "alpha", "content": "alpha doc"}], id_field="id"
+    )
+
+    loaded = server.index.load_calls[0]["data"][0]
+    assert "embedding" not in loaded
+    assert loaded["emb"] == array_to_buffer([1.0, 1.0, 1.0], "float32")

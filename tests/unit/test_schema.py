@@ -117,6 +117,18 @@ def test_generate_fields_non_strict_skips_uninferrable_value_with_warning(caplog
     assert "s3cr3t" not in caplog.text
 
 
+@pytest.mark.parametrize("path, expected", [("doc_title", "doc_title"), ("$.t", None)])
+def test_hash_field_path(path, expected):
+    """A hash field keeps a hash-field path but drops a JSONPath."""
+    schema = IndexSchema.from_dict(
+        {
+            "index": {"name": "idx", "storage_type": "hash"},
+            "fields": [{"name": "title", "type": "text", "path": path}],
+        }
+    )
+    assert schema.fields["title"].path == expected
+
+
 def test_to_dict():
     """Test schema to dict serialization."""
     index_schema = create_sample_index_schema()

@@ -117,6 +117,31 @@ async def test_search_index_from_existing_url(async_index, redis_url):
 
 
 @pytest.mark.asyncio
+async def test_search_index_from_existing_key_separator(async_client, redis_test_name):
+    """Redis does not store the key separator, so the caller supplies it."""
+    index = AsyncSearchIndex.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("key_sep"),
+                "prefix": redis_test_name("key_sep"),
+                "key_separator": "|",
+            },
+            "fields": [{"name": "t", "type": "tag"}],
+        },
+        redis_client=async_client,
+    )
+    await index.create(overwrite=True, drop=True)
+
+    try:
+        loaded = await AsyncSearchIndex.from_existing(
+            index.name, redis_client=async_client, key_separator="|"
+        )
+        assert loaded.key("1") == index.key("1")
+    finally:
+        await index.delete(drop=True)
+
+
+@pytest.mark.asyncio
 async def test_search_index_from_existing_complex(async_client, redis_test_name):
     schema = {
         "index": {

@@ -551,6 +551,25 @@ _VECTOR_PARAM_KEYS = frozenset(
 _SUPPORTED_FIELD_TYPES = frozenset(field_type.value for field_type in FieldTypes)
 
 
+def index_field_identity(
+    normalized_field: dict[str, Any], storage_type: str
+) -> dict[str, Any] | None:
+    """Return the name, type and path of an FT.INFO field, without attrs.
+
+    The attribute is the name queries use; the identifier is the hash field or
+    JSON path the value is read from. They differ when the index was created
+    with ``AS``. Returns None for a field type RedisVL does not support.
+    """
+    field_type = str(normalized_field["type"]).lower()
+    if field_type not in _SUPPORTED_FIELD_TYPES:
+        return None
+    field = {"name": normalized_field["attribute"], "type": field_type}
+    identifier = normalized_field["identifier"]
+    if storage_type == "json" or identifier != field["name"]:
+        field["path"] = identifier
+    return field
+
+
 def normalize_index_fields(index_info: dict[str, Any]) -> list[dict[str, Any]]:
     """Return FT.INFO field entries in mapping form."""
     return [
@@ -855,12 +874,10 @@ def convert_index_info_to_schema(index_info: dict[str, Any]) -> dict[str, Any]:
 
     normalized_fields = normalize_index_fields(index_info)
     for field_attrs, normalized_field in zip(index_fields, normalized_fields):
-        # The attribute is the name queries use; the identifier is the hash
-        # field or JSON path the value is read from. They differ under AS.
         name = normalized_field["attribute"]
-        identifier = normalized_field["identifier"]
         field_type = normalized_field["type"]
-        if field_type.lower() not in _SUPPORTED_FIELD_TYPES:
+        field = index_field_identity(normalized_field, storage_type)
+        if field is None:
             logger.warning(
                 "Skipping field %r of index %r: RedisVL does not support the "
                 "%s field type. The recovered schema is incomplete, and "
@@ -871,9 +888,6 @@ def convert_index_info_to_schema(index_info: dict[str, Any]) -> dict[str, Any]:
                 field_type,
             )
             continue
-        field = {"name": name, "type": field_type.lower()}
-        if storage_type == "json" or identifier != name:
-            field["path"] = identifier
         # parse field attrs
         if field_type == "VECTOR":
             attrs = parse_vector_attrs(

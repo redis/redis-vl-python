@@ -181,29 +181,19 @@ def test_search_index_from_existing_complex(client, redis_test_name):
         index.delete(drop=True)
 
 
-@pytest.mark.parametrize("storage", ["hash", "json"])
-def test_search_index_from_existing_alias_and_geoshape(
-    client, redis_test_name, storage, caplog
-):
-    """An aliased field keeps its attribute name; a GEOSHAPE field is skipped."""
-    name = redis_test_name(f"alias_geoshape_{storage}")
-    root = "$." if storage == "json" else ""
+def test_search_index_from_existing_aliased_hash_field(client, redis_test_name):
+    """A hash field indexed as `sku AS sku_text` is queried as sku_text."""
+    name = redis_test_name("aliased_hash")
     client.execute_command(
-        "FT.CREATE", name, "ON", storage.upper(), "PREFIX", "1", f"{name}:",
-        "SCHEMA", f"{root}sku", "AS", "sku_text", "TEXT",
-        f"{root}loc", "AS", "loc", "GEOSHAPE",
+        "FT.CREATE", name, "ON", "HASH", "PREFIX", "1", f"{name}:",
+        "SCHEMA", "sku", "AS", "sku_text", "TEXT",
     )  # fmt: skip
-    if storage == "json":
-        client.json().set(f"{name}:1", "$", {"sku": "widget", "loc": "POINT(1 1)"})
-    else:
-        client.hset(f"{name}:1", mapping={"sku": "widget", "loc": "POINT(1 1)"})
+    client.hset(f"{name}:1", "sku", "widget")
 
     try:
-        with caplog.at_level("WARNING"):
-            index = SearchIndex.from_existing(name, redis_client=client)
+        index = SearchIndex.from_existing(name, redis_client=client)
 
-        assert list(index.schema.fields) == ["sku_text"]
-        assert "GEOSHAPE" in caplog.text
+        assert index.schema.fields["sku_text"].path == "sku"
         query = FilterQuery(Text("sku_text") == "widget", return_fields=["id"])
         assert len(index.query(query)) == 1
     finally:

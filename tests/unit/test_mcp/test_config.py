@@ -93,6 +93,22 @@ def test_mcp_inspection_normalizes_resp3_fields():
     assert inspected["fields"] == [{"name": "embedding", "type": "vector"}]
 
 
+def test_mcp_inspection_keeps_aliases_and_skips_unsupported_types():
+    """An aliased hash field appears once, by attribute; GEOSHAPE stays out."""
+    index_info = {
+        "index_name": "docs-index",
+        "index_definition": {"key_type": "HASH", "prefixes": ["doc"]},
+        "attributes": [
+            {"identifier": "t", "attribute": "title", "type": "TEXT", "flags": []},
+            {"identifier": "g", "attribute": "g", "type": "GEOSHAPE", "flags": []},
+        ],
+    }
+
+    inspected = MCPIndexBindingConfig.inspected_schema_from_index_info(index_info)
+
+    assert [(f["name"], f.get("path")) for f in inspected["fields"]] == [("title", "t")]
+
+
 def test_load_mcp_config_file_not_found():
     with pytest.raises(FileNotFoundError):
         load_mcp_config("/tmp/does-not-exist.yaml")

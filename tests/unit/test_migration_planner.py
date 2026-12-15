@@ -1367,3 +1367,49 @@ def test_merge_patch_preserves_svs_vamana_compression():
     planner = MigrationPlanner()
     result = planner.merge_patch(source_schema, patch)
     assert result.fields["vector"].attrs.compression == CompressionType.LVQ8
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"update_fields": [{"name": "embedding", "attrs": {"datatype": "float16"}}]},
+        {"rename_fields": [{"old_name": "embedding", "new_name": "vec"}]},
+    ],
+    ids=["datatype", "rename"],
+)
+def test_aliased_hash_field_document_migration_is_blocked(
+    monkeypatch, tmp_path, changes
+):
+    """Document migration would read the alias, not the hash field holding data."""
+    source_schema = IndexSchema.from_dict(
+        {
+            "index": {"name": "docs", "prefix": "docs", "storage_type": "hash"},
+            "fields": [
+                {
+                    "name": "embedding",
+                    "type": "vector",
+                    "path": "emb",
+                    "attrs": {"algorithm": "flat", "dims": 3, "datatype": "float32"},
+                }
+            ],
+        }
+    )
+    dummy_index = DummyIndex(source_schema, {"num_docs": 2}, [b"docs:1"])
+    monkeypatch.setattr(
+        "redisvl.migration.planner.SearchIndex.from_existing",
+        lambda *args, **kwargs: dummy_index,
+    )
+    patch_path = tmp_path / "schema_patch.yaml"
+    patch_path.write_text(yaml.safe_dump({"version": 1, "changes": changes}))
+
+    plan = MigrationPlanner().create_plan(
+        "docs",
+        redis_url="redis://localhost:6379",
+        schema_patch_path=str(patch_path),
+    )
+
+    assert plan.diff_classification.supported is False
+    assert any(
+        "aliased hash field" in reason
+        for reason in plan.diff_classification.blocked_reasons
+    )

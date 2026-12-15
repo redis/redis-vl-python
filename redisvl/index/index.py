@@ -1143,6 +1143,9 @@ class SearchIndex(BaseSearchIndex):
                 client from ``redis_url``. Other keyword arguments are
                 treated the same way.
 
+        Fields of a type RedisVL does not support, such as GEOSHAPE, are left
+        out of the returned schema with a warning.
+
         Raises:
             ValueError: If redis_url or redis_client is not provided.
         """
@@ -2627,6 +2630,9 @@ class AsyncSearchIndex(BaseSearchIndex):
                 connection args, used only when this method creates the
                 client from ``redis_url``. Other keyword arguments are
                 treated the same way.
+
+        Fields of a type RedisVL does not support, such as GEOSHAPE, are left
+        out of the returned schema with a warning.
         """
         # Split before the presence check below: redis_kwargs was the async
         # alias, so a caller passing it with no client would otherwise get the

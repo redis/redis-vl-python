@@ -787,6 +787,22 @@ class TestEdgeCases:
         with pytest.raises(ValueError):
             validate_object(schema, {"p": "not a number"})
 
+    def test_hash_field_indexed_twice_validated_by_both(self):
+        """`price NUMERIC, price AS price_text TEXT` checks price as numeric too."""
+        schema = IndexSchema.from_dict(
+            {
+                "index": {"name": "twice", "storage_type": "hash"},
+                "fields": [
+                    {"name": "price", "type": "numeric"},
+                    {"name": "price_text", "type": "text", "path": "price"},
+                ],
+            }
+        )
+
+        assert validate_object(schema, {"price": "5"}) == {"price": 5}
+        with pytest.raises(ValueError):
+            validate_object(schema, {"price": "abc"})
+
     def test_explicit_none_fields_excluded(self, sample_hash_schema):
         """Test that fields explicitly set to None are excluded."""
         # Data with explicit None values

@@ -80,6 +80,8 @@ Indexes have a straightforward lifecycle: create, use, and eventually delete.
 index = SearchIndex.from_existing("my-index", redis_url="redis://localhost:6379")
 ```
 
+Two things don't survive the round trip. Redis doesn't store the key separator, so pass `key_separator=` when the index was created with one other than `":"`; otherwise the index builds different keys from the same IDs. Fields of a type RedisVL doesn't support, such as `GEOSHAPE`, are left out of the schema with a warning, so recreating the index from it drops them.
+
 **Deleting an index** with `delete()` removes the index definition from Redis. By default, this also deletes all documents associated with the index. Pass `drop=False` to keep the documents while removing only the index structure.
 
 **Clearing data** with `clear()` removes all documents from the index without deleting the index itself. The schema remains intact, ready for new data.

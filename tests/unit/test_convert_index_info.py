@@ -425,6 +425,24 @@ def test_convert_index_info_skips_vector_field_with_unparseable_dims(caplog):
     assert "'emb'" in caplog.text
 
 
+def test_convert_index_info_skips_unsupported_field_type(caplog):
+    """A GEOSHAPE field is skipped with a warning; the rest of the schema loads."""
+    index_info = {
+        "index_name": "test_index",
+        "index_definition": {"key_type": "HASH", "prefixes": ["doc"]},
+        "attributes": [
+            {"identifier": "t", "attribute": "t", "type": "TAG", "flags": []},
+            {"identifier": "g", "attribute": "g", "type": "GEOSHAPE", "flags": []},
+        ],
+    }
+
+    with caplog.at_level("WARNING"):
+        result = convert_index_info_to_schema(index_info)
+
+    assert list(IndexSchema.from_dict(result).fields) == ["t"]
+    assert "'g'" in caplog.text and "GEOSHAPE" in caplog.text
+
+
 @pytest.mark.parametrize(
     "shape, rerank", [("pairs", None), ("mapping", "TRUE"), ("flags", "FALSE")]
 )
