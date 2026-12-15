@@ -72,6 +72,26 @@ class IndexInfo(BaseModel):
     stopwords: list[str] | None = None
     """Index-level stopwords configuration. None (default) uses Redis default stopwords,
     empty list [] disables stopwords (STOPWORDS 0), or provide a custom list of stopwords."""
+    filter: str | None = None
+    """An aggregation expression that a document must satisfy to be indexed
+    (FT.CREATE ``FILTER``), for example ``'@status == "active"'``. None
+    (default) indexes every document under the prefix."""
+    language: str | None = None
+    """The default language used to stem text fields (FT.CREATE ``LANGUAGE``).
+    None (default) uses the Redis default, English."""
+    language_field: str | None = None
+    """A document field that holds each document's language (FT.CREATE
+    ``LANGUAGE_FIELD``)."""
+    score: float | None = Field(default=None, ge=0.0, le=1.0)
+    """The default document score, between 0 and 1 (FT.CREATE ``SCORE``). None
+    (default) uses the Redis default, 1.0."""
+    score_field: str | None = None
+    """A document field that holds each document's score (FT.CREATE
+    ``SCORE_FIELD``)."""
+    index_all: bool | None = None
+    """Whether Redis keeps a separate list of live document IDs for wildcard
+    queries (FT.CREATE ``INDEXALL ENABLE``, Redis 8.0 or later). None (default)
+    uses the Redis default, which is disabled."""
 
 
 class IndexSchema(BaseModel):
