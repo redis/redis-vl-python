@@ -14,6 +14,7 @@ from redisvl.utils.vectorize import (
     GoogleGenAIVectorizer,
     HFTextVectorizer,
     MistralAITextVectorizer,
+    MultimodalInput,
     OpenAITextVectorizer,
     VertexAIVectorizer,
     VoyageAIVectorizer,
@@ -843,6 +844,30 @@ def test_voyageai_multimodal_embed_many_does_not_collapse_inputs():
     assert args[0] == [["Ocean waves"], ["Forest trees"]]
 
 
+@pytest.mark.asyncio
+async def test_voyageai_multimodal_input_is_sent_as_its_parts():
+    """A MultimodalInput is one multi-part input; a plain item stays single-part."""
+    from PIL import Image
+
+    vectorizer, client, aclient = _build_voyage_vectorizer("voyage-multimodal-3.5")
+    image = Image.new("RGB", (8, 8), "yellow")
+    contents = [MultimodalInput(["A ripe banana", image]), "plain text"]
+    expected = [["A ripe banana", image], ["plain text"]]
+
+    assert len(vectorizer.embed_many(contents)) == 2
+    assert client.multimodal_embed.call_args.args[0] == expected
+
+    assert len(await vectorizer.aembed_many(contents)) == 2
+    assert aclient.multimodal_embed.call_args.args[0] == expected
+
+
+@pytest.mark.parametrize("model", ["voyage-3-large", "voyage-context-4"])
+def test_voyageai_non_multimodal_model_refuses_multimodal_input(model):
+    vectorizer, _, _ = _build_voyage_vectorizer(model)
+    with pytest.raises(TypeError, match="does not support MultimodalInput"):
+        vectorizer.embed(MultimodalInput(["caption"]))
+
+
 # --- VoyageAI token-aware batching tests (mocked, no API key required) ---
 
 
@@ -1090,3 +1115,39 @@ async def test_google_genai_vertex_aembed_many_text_and_image():
     )
     assert len(embeddings) == 2
     assert all(len(embedding) == vectorizer.dims for embedding in embeddings)
+
+
+@pytest.mark.requires_api_keys
+def test_voyageai_multimodal_input_embeds_one_vector_per_input():
+    from PIL import Image
+
+    vectorizer = VoyageAIVectorizer(model="voyage-multimodal-3.5")
+    image = Image.new("RGB", (32, 32), "yellow")
+    mixed, reversed_, text, plain_image = vectorizer.embed_many(
+        [
+            MultimodalInput(["A ripe banana", image]),
+            MultimodalInput([image, "A ripe banana"]),
+            "A ripe banana",
+            image,
+        ],
+        input_type="document",
+    )
+
+    for embedding in (mixed, reversed_, text, plain_image):
+        assert len(embedding) == vectorizer.dims
+    # The parts are encoded jointly, in order.
+    assert not np.allclose(mixed, reversed_)
+    assert not np.allclose(mixed, text)
+    assert not np.allclose(mixed, plain_image)
+
+
+@pytest.mark.requires_api_keys
+async def test_voyageai_multimodal_input_aembed():
+    from PIL import Image
+
+    vectorizer = VoyageAIVectorizer(model="voyage-multimodal-3.5")
+    embedding = await vectorizer.aembed(
+        MultimodalInput(["A ripe banana", Image.new("RGB", (32, 32), "yellow")]),
+        input_type="query",
+    )
+    assert len(embedding) == vectorizer.dims
