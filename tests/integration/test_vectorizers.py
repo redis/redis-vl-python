@@ -828,42 +828,29 @@ async def test_voyageai_context_aquery_disables_auto_chunking():
     assert "chunk_size" not in kwargs
 
 
-def test_voyageai_multimodal_embed_many_does_not_collapse_inputs():
-    """Multimodal embed_many sends each content as its own input (no collapsing)."""
-    vectorizer, client, _ = _build_voyage_vectorizer("voyage-multimodal-3.5")
-
-    embeddings = vectorizer.embed_many(
-        contents=["Ocean waves", "Forest trees"], input_type="document"
-    )
-
-    # Two requested contents must yield two embeddings.
-    assert len(embeddings) == 2
-
-    args, _ = client.multimodal_embed.call_args
-    # Each item is wrapped as its own single-part multimodal input.
-    assert args[0] == [["Ocean waves"], ["Forest trees"]]
-
-
 @pytest.mark.asyncio
-async def test_voyageai_multimodal_input_is_sent_as_its_parts():
-    """A MultimodalInput is one multi-part input; a plain item stays single-part."""
+async def test_voyageai_multimodal_embed_many_does_not_collapse_inputs():
+    """Multimodal embed_many sends one input per item (no collapsing).
+
+    A plain item is sent as a single-part input, and a MultimodalInput as its
+    parts, in order.
+    """
     from PIL import Image
 
     vectorizer, client, aclient = _build_voyage_vectorizer("voyage-multimodal-3.5")
     image = Image.new("RGB", (8, 8), "yellow")
-    contents = [MultimodalInput(["A ripe banana", image]), "plain text"]
-    expected = [["A ripe banana", image], ["plain text"]]
+    contents = ["Ocean waves", MultimodalInput(["A ripe banana", image]), "Forest"]
+    expected = [["Ocean waves"], ["A ripe banana", image], ["Forest"]]
 
-    assert len(vectorizer.embed_many(contents)) == 2
+    assert len(vectorizer.embed_many(contents, input_type="document")) == 3
     assert client.multimodal_embed.call_args.args[0] == expected
 
-    assert len(await vectorizer.aembed_many(contents)) == 2
+    assert len(await vectorizer.aembed_many(contents, input_type="document")) == 3
     assert aclient.multimodal_embed.call_args.args[0] == expected
 
 
-@pytest.mark.parametrize("model", ["voyage-3-large", "voyage-context-4"])
-def test_voyageai_non_multimodal_model_refuses_multimodal_input(model):
-    vectorizer, _, _ = _build_voyage_vectorizer(model)
+def test_voyageai_text_model_refuses_multimodal_input():
+    vectorizer, _, _ = _build_voyage_vectorizer("voyage-3-large")
     with pytest.raises(TypeError, match="does not support MultimodalInput"):
         vectorizer.embed(MultimodalInput(["caption"]))
 

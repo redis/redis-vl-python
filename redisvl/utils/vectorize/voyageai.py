@@ -212,7 +212,8 @@ class VoyageAIVectorizer(BaseVectorizer):
 
     @property
     def supports_multimodal_input(self) -> bool:
-        """Whether this vectorizer can embed a :class:`MultimodalInput`.
+        """Whether this vectorizer can embed a
+        :class:`~redisvl.utils.vectorize.base.MultimodalInput`.
 
         ``True`` for multimodal models, ``False`` for text and contextualized
         models.

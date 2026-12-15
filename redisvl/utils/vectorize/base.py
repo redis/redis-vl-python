@@ -48,16 +48,28 @@ class MultimodalInput:
     A ``MultimodalInput`` is a single item: pass it wherever one item goes,
     to ``embed()`` and ``aembed()``, or as an element of ``embed_many()`` and
     ``aembed_many()`` alongside plain items. Only vectorizers whose
-    ``supports_multimodal_input`` is ``True`` accept it.
+    ``supports_multimodal_input`` is ``True`` accept it; the others raise
+    ``TypeError``.
 
     Part order is meaningful: it changes both the embedding and the cache key.
+    Instances compare equal when their parts do, and are not hashable, because
+    PIL images are not.
 
     .. code-block:: python
 
         from PIL import Image
-        from redisvl.utils.vectorize import MultimodalInput
+        from redisvl.utils.vectorize import MultimodalInput, VoyageAIVectorizer
 
-        item = MultimodalInput(["A ripe banana", Image.open("banana.jpg")])
+        vectorizer = VoyageAIVectorizer(model="voyage-multimodal-3.5")
+        image = Image.open("banana.jpg")
+
+        # One vector for the caption and the image together
+        embedding = vectorizer.embed(MultimodalInput(["A ripe banana", image]))
+
+        # Mixed freely with plain items, one vector per item
+        embeddings = vectorizer.embed_many(
+            [MultimodalInput(["A ripe banana", image]), "plain text", image]
+        )
 
     Args:
         parts: A non-empty list or tuple of non-empty ``str`` and
@@ -70,6 +82,10 @@ class MultimodalInput:
     """
 
     parts: tuple[Any, ...]
+
+    # Unhashable whatever the parts are, rather than only when an image is
+    # among them. An explicit None stops dataclass from generating __hash__.
+    __hash__ = None  # type: ignore[assignment]
 
     def __post_init__(self):
         if not isinstance(self.parts, (list, tuple)):
@@ -151,7 +167,8 @@ class BaseVectorizer(BaseModel):
 
     @property
     def supports_multimodal_input(self) -> bool:
-        """Whether this vectorizer can embed a :class:`MultimodalInput`."""
+        """Whether this vectorizer can embed a
+        :class:`~redisvl.utils.vectorize.base.MultimodalInput`."""
         return False
 
     def _check_multimodal_input(self, contents: list[Any]) -> None:

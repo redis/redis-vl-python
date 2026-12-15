@@ -155,26 +155,10 @@ MultimodalInput
 
 .. currentmodule:: redisvl.utils.vectorize.base
 
-``MultimodalInput`` holds one input made of ordered text and image parts, which
-a vectorizer that supports it embeds as one vector. ``VoyageAIVectorizer``
-supports it with multimodal models (``voyage-multimodal-*``); check a
-vectorizer's ``supports_multimodal_input`` property for the others.
-
-.. code-block:: python
-
-    from PIL import Image
-    from redisvl.utils.vectorize import MultimodalInput, VoyageAIVectorizer
-
-    vectorizer = VoyageAIVectorizer(model="voyage-multimodal-3.5")
-    image = Image.open("banana.jpg")
-
-    # One vector for the caption and the image together
-    embedding = vectorizer.embed(MultimodalInput(["A ripe banana", image]))
-
-    # Mixed freely with plain items, one vector per item
-    embeddings = vectorizer.embed_many(
-        [MultimodalInput(["A ripe banana", image]), "plain text", image]
-    )
+``VoyageAIVectorizer`` accepts ``MultimodalInput`` with multimodal models
+(``voyage-multimodal-*``). Every other vectorizer, and Voyage's text and
+contextualized models, raise ``TypeError`` for it; a vectorizer's
+``supports_multimodal_input`` property reports this at runtime.
 
 .. autoclass:: MultimodalInput
    :members:
