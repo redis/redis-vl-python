@@ -492,10 +492,16 @@ def _geo_radius(**overrides) -> GeoRadius:
         # at 1e16, and `1e+16` is a syntax error at DIALECT 1, the server
         # default.
         ({"radius": 1e16}, "@geo_field:[1.0 2.0 10000000000000000 km]"),
-        # The antimeridian and the poles are real places: the ranges include
-        # their endpoints.
-        ({"longitude": -180, "latitude": 90}, "@geo_field:[-180 90 3 km]"),
-        ({"longitude": 180, "latitude": -90}, "@geo_field:[180 -90 3 km]"),
+        # The ranges include their endpoints: the antimeridian, and the
+        # latitude bound Redis indexes.
+        (
+            {"longitude": -180, "latitude": -85.05112878},
+            "@geo_field:[-180 -85.05112878 3 km]",
+        ),
+        (
+            {"longitude": 180, "latitude": 85.05112878},
+            "@geo_field:[180 85.05112878 3 km]",
+        ),
     ],
     ids=[
         "uppercase_unit",
@@ -530,8 +536,10 @@ def test_geo_radius_renders_a_coerced_spec(overrides, expected):
         ({"longitude": Decimal("1.5")}, TypeError),
         ({"longitude": 180.1}, ValueError),
         ({"longitude": -180.1}, ValueError),
-        ({"latitude": 90.1}, ValueError),
-        ({"latitude": -90.1}, ValueError),
+        # Measured on Redis 8: a centre past the latitude Redis indexes but
+        # within +/-90 is accepted and matches nothing, at any radius.
+        ({"latitude": 85.06}, ValueError),
+        ({"latitude": -85.06}, ValueError),
         ({"longitude": float("nan")}, ValueError),
         ({"radius": float("nan")}, ValueError),
         # `Num` renders `-inf` and `+inf` by design -- they are literals in its

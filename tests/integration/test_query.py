@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from redis.commands.search.result import Result
 
-from redisvl.exceptions import QueryValidationError
+from redisvl.exceptions import QueryValidationError, SchemaValidationError
 from redisvl.index import SearchIndex
 from redisvl.query import (
     CountQuery,
@@ -1544,9 +1544,10 @@ def test_missing_fields_business_logic_integration(missing_fields_index):
         return_fields=["id", "price", "description"],
     )
     results = missing_index.query(free_or_no_price)
-    assert len(results) >= 1  # At least mostly_missing, possibly zero_price if indexed
-    result_ids = {result["id"] for result in results}
-    assert f"{prefix}:mostly_missing" in result_ids
+    assert {result["id"] for result in results} == {
+        f"{prefix}:mostly_missing",
+        f"{prefix}:zero_price",
+    }
 
 
 def test_complex_missing_field_combinations(missing_fields_index):
@@ -1612,7 +1613,7 @@ def test_data_quality_completeness_analysis(missing_fields_index):
 
     # Calculate total searchable documents (baseline for quality metrics)
     total_docs = missing_index.query(CountQuery("*"))
-    assert total_docs >= 3  # At least 3 docs should be indexed and searchable
+    assert total_docs == 5  # Every document, so none failed to index
 
     # Identify incomplete records missing required business fields
     incomplete_records = FilterQuery(
@@ -1657,6 +1658,7 @@ def test_missing_fields_workflow_filtering(missing_fields_index):
         return_fields=["id", "title", "description"],
     )
     results = missing_index.query(text_processing_ready)
+    assert len(results) == 3
 
     # Verify all results have text content for processing
     for result in results:
@@ -1669,7 +1671,7 @@ def test_missing_fields_workflow_filtering(missing_fields_index):
         return_fields=["id", "price", "title"],
     )
     results = missing_index.query(price_based_recommendations)
-    assert len(results) >= 2  # Should find multiple documents with pricing
+    assert len(results) == 4  # Every document with a price
 
     # Verify all results have pricing data for recommendations
     for result in results:
@@ -1681,16 +1683,40 @@ def test_missing_fields_workflow_filtering(missing_fields_index):
         return_fields=["id", "title", "category", "price"],
     )
     results = missing_index.query(complete_processing_ready)
+    assert len(results) == 1
+    assert results[0]["id"] == f"{prefix}:complete"
+    assert results[0]["category"] == "electronics"
+    assert results[0]["price"] == "99"
 
-    # If we find the complete document, verify it has the expected fields
-    if len(results) > 0:
-        for result in results:
-            assert "title" in result and result["title"] != ""
-            assert "category" in result
-            assert "price" in result
-    else:
-        # If not indexed, that's also acceptable behavior for this test
-        pass
+
+@pytest.mark.parametrize("storage_type", ["hash", "json"])
+def test_validated_geo_values_are_the_ones_redis_indexes(
+    storage_type, redis_url, worker_id
+):
+    """Every location `validate_on_load` accepts is indexed, at the edges too."""
+    accepted = ["180,85.05112878", "-180,-85.05112878", "1e1, .5"]
+    if storage_type == "json":
+        accepted.append(["-122.4194,37.7749", "10,20"])
+    name = f"geo_bounds_{storage_type}_{worker_id}_{uuid.uuid4().hex[:8]}"
+    index = SearchIndex.from_dict(
+        {
+            "index": {"name": name, "prefix": name, "storage_type": storage_type},
+            "fields": [{"name": "location", "type": "geo"}],
+        },
+        redis_url=redis_url,
+        validate_on_load=True,
+    )
+    index.create(overwrite=True)
+    try:
+        index.load([{"location": location} for location in accepted])
+        assert int(index.info()["hash_indexing_failures"]) == 0
+        assert index.query(CountQuery("*")) == len(accepted)
+
+        # Past the latitude Redis indexes, so Redis would drop the document.
+        with pytest.raises(SchemaValidationError):
+            index.load([{"location": "0,85.06"}])
+    finally:
+        index.delete(drop=True)
 
 
 # A raw-string union filter is what exercises the parenthesization of a filter
