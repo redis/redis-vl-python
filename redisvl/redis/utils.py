@@ -248,6 +248,16 @@ def cluster_create_index(
         definition: If provided, the index will be created with this custom index
                     definition, including its index-level options.
 
+    To pass an FT.CREATE flag that this function has no argument for, such as
+    ``SKIPINITIALSCAN``, append it to ``definition.args``, which is sent before
+    ``SCHEMA``. A flag that takes a value goes in as two items, for example
+    ``definition.args += ["TEMPORARY", 60]``.
+
+    .. code-block:: python
+
+        definition.args.append("SKIPINITIALSCAN")
+        cluster_create_index(name, client, fields, definition=definition)
+
     """
     args = [CREATE_CMD, index_name]
     if definition is not None:
@@ -287,6 +297,16 @@ async def async_cluster_create_index(
                    list. The list can be empty.
         definition: If provided, the index will be created with this custom index
                     definition, including its index-level options.
+
+    To pass an FT.CREATE flag that this function has no argument for, such as
+    ``SKIPINITIALSCAN``, append it to ``definition.args``, which is sent before
+    ``SCHEMA``. A flag that takes a value goes in as two items, for example
+    ``definition.args += ["TEMPORARY", 60]``.
+
+    .. code-block:: python
+
+        definition.args.append("SKIPINITIALSCAN")
+        await async_cluster_create_index(name, client, fields, definition=definition)
 
     """
     args = [CREATE_CMD, index_name]
