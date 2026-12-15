@@ -601,20 +601,43 @@ def _hybrid(method, **params):
     )
 
 
-# The runtime parameters Redis 8 accepts for each algorithm, as measured.
+# Each case: the query, the parameter it sets, and the algorithms whose fields
+# Redis 8 accepts that parameter on, as measured.
 _RUNTIME_PARAM_QUERIES = {
-    "knn-ef_runtime": (lambda: _knn(ef_runtime=10), {"hnsw"}),
-    "knn-search_window_size": (lambda: _knn(search_window_size=20), {"svs-vamana"}),
-    "knn-use_search_history": (lambda: _knn(use_search_history="ON"), {"svs-vamana"}),
-    "knn-search_buffer_capacity": (
-        lambda: _knn(search_buffer_capacity=20),
+    "knn-ef_runtime": (lambda: _knn(ef_runtime=10), "ef_runtime", {"hnsw"}),
+    "knn-search_window_size": (
+        lambda: _knn(search_window_size=20),
+        "search_window_size",
         {"svs-vamana"},
     ),
-    "range-epsilon": (lambda: _range(epsilon=0.01), {"hnsw", "svs-vamana"}),
-    "range-search_window_size": (lambda: _range(search_window_size=20), set()),
-    "hybrid-knn-ef_runtime": (lambda: _hybrid("KNN", knn_ef_runtime=10), {"hnsw"}),
+    "knn-use_search_history": (
+        lambda: _knn(use_search_history="ON"),
+        "use_search_history",
+        {"svs-vamana"},
+    ),
+    "knn-search_buffer_capacity": (
+        lambda: _knn(search_buffer_capacity=20),
+        "search_buffer_capacity",
+        {"svs-vamana"},
+    ),
+    "range-epsilon": (
+        lambda: _range(epsilon=0.01),
+        "epsilon",
+        {"hnsw", "svs-vamana"},
+    ),
+    "range-search_window_size": (
+        lambda: _range(search_window_size=20),
+        "search_window_size",
+        set(),
+    ),
+    "hybrid-knn-ef_runtime": (
+        lambda: _hybrid("KNN", knn_ef_runtime=10),
+        "ef_runtime",
+        {"hnsw"},
+    ),
     "hybrid-range-epsilon": (
         lambda: _hybrid("RANGE", range_epsilon=0.01),
+        "epsilon",
         {"hnsw", "svs-vamana"},
     ),
 }
@@ -622,17 +645,32 @@ _RUNTIME_PARAM_QUERIES = {
 
 @pytest.mark.parametrize("case", _RUNTIME_PARAM_QUERIES)
 def test_runtime_params_checked_against_vector_algorithm(vector_algorithm_index, case):
-    make_query, supported_by = _RUNTIME_PARAM_QUERIES[case]
+    make_query, param, supported_by = _RUNTIME_PARAM_QUERIES[case]
     algorithm = vector_algorithm_index.schema.fields["embedding"].attrs.algorithm
 
     if algorithm.lower() in supported_by:
         assert vector_algorithm_index.query(make_query()) is not None
     else:
-        with pytest.raises(QueryValidationError, match=f"'{algorithm.value}'"):
+        reason = f"'{algorithm.value}'" if supported_by else "only in KNN queries"
+        with pytest.raises(QueryValidationError, match=f"{param} .*{reason}"):
             vector_algorithm_index.query(make_query())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("vector_algorithm_index", ["flat"], indirect=True)
-def test_batch_query_checks_runtime_params(vector_algorithm_index):
-    with pytest.raises(QueryValidationError, match="ef_runtime"):
-        vector_algorithm_index.batch_query([_knn(), _knn(ef_runtime=10)])
+async def test_batch_query_checks_runtime_params(
+    vector_algorithm_index, redis_url, use_async
+):
+    queries = [_knn(), _knn(ef_runtime=10)]
+    with pytest.raises(QueryValidationError, match="ef_runtime .*'FLAT'"):
+        if use_async:
+            async_index = AsyncSearchIndex(
+                vector_algorithm_index.schema, redis_url=redis_url
+            )
+            try:
+                await async_index.batch_query(queries)
+            finally:
+                await async_index.disconnect()
+        else:
+            vector_algorithm_index.batch_query(queries)

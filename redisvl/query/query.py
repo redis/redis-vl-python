@@ -879,18 +879,18 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
                 This controls how extensive the search is beyond the specified radius.
                 Higher values increase recall at the expense of performance.
                 Defaults to None, which uses the index-defined epsilon (typically 0.01).
-            search_window_size (Optional[int]): The size of the search window for SVS-VAMANA range searches.
-                Increasing this value generally yields more accurate but slower search results.
-                Defaults to None, which uses the index-defined value (typically 10).
-            use_search_history (Optional[str]): For SVS-VAMANA indexes, controls whether to use the
-                search buffer or entire search history. Options are "OFF", "ON", or "AUTO".
-                "AUTO" is always evaluated internally as "ON". Using the entire history may yield
-                a slightly better graph at the cost of more search time.
-                Defaults to None, which uses the index-defined value (typically "AUTO").
-            search_buffer_capacity (Optional[int]): Tuning parameter for SVS-VAMANA indexes using
-                two-level compression (LVQ<X>x<Y> or LeanVec types). Determines the number of vector
-                candidates to collect in the first level of search before the re-ranking level.
-                Defaults to None, which uses the index-defined value (typically SEARCH_WINDOW_SIZE).
+            search_window_size (Optional[int]): The SVS-VAMANA search window size.
+                Redis accepts it only in KNN queries, so SearchIndex.query() raises
+                QueryValidationError for a range query that sets it. Use VectorQuery.
+                Defaults to None.
+            use_search_history (Optional[str]): The SVS-VAMANA search history option, one of
+                "OFF", "ON" or "AUTO". Redis accepts it only in KNN queries, so
+                SearchIndex.query() raises QueryValidationError for a range query that
+                sets it. Use VectorQuery. Defaults to None.
+            search_buffer_capacity (Optional[int]): The SVS-VAMANA search buffer capacity.
+                Redis accepts it only in KNN queries, so SearchIndex.query() raises
+                QueryValidationError for a range query that sets it. Use VectorQuery.
+                Defaults to None.
             num_results (int): The MAX number of results to return.
                 Defaults to 10.
             return_score (bool, optional): Whether to return the vector
@@ -1051,8 +1051,12 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     def set_search_window_size(self, search_window_size: int):
         """Set the SEARCH_WINDOW_SIZE parameter for the range query.
 
+        Redis accepts SEARCH_WINDOW_SIZE only in KNN queries, so
+        SearchIndex.query() raises QueryValidationError for a range query that
+        sets it. Use VectorQuery instead.
+
         Args:
-            search_window_size (int): The size of the search window for SVS-VAMANA range searches.
+            search_window_size (int): The SVS-VAMANA search window size.
 
         Raises:
             TypeError: If search_window_size is not an integer
@@ -1069,6 +1073,10 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
 
     def set_use_search_history(self, use_search_history: str):
         """Set the USE_SEARCH_HISTORY parameter for the range query.
+
+        Redis accepts USE_SEARCH_HISTORY only in KNN queries, so
+        SearchIndex.query() raises QueryValidationError for a range query that
+        sets it. Use VectorQuery instead.
 
         Args:
             use_search_history (str): Controls whether to use the search buffer or entire history.
@@ -1092,6 +1100,10 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
 
     def set_search_buffer_capacity(self, search_buffer_capacity: int):
         """Set the SEARCH_BUFFER_CAPACITY parameter for the range query.
+
+        Redis accepts SEARCH_BUFFER_CAPACITY only in KNN queries, so
+        SearchIndex.query() raises QueryValidationError for a range query that
+        sets it. Use VectorQuery instead.
 
         Args:
             search_buffer_capacity (int): Tuning parameter for SVS-VAMANA indexes using

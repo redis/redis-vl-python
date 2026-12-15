@@ -102,19 +102,13 @@ from redisvl.utils.redis_protocol import get_search_options
 
 logger = get_logger(__name__)
 
-_VECTOR_RUNTIME_PARAMS_SET_ON_QUERIES = (
-    "ef_runtime",
-    "epsilon",
-    "search_window_size",
-    "use_search_history",
-    "search_buffer_capacity",
-)
-
-# The runtime parameters Redis accepts, by search kind and vector algorithm.
-# Measured on Redis 8.4 and 8.10, on hash and JSON storage: Redis rejects any
-# other parameter with "Invalid option" or "Invalid attribute", naming neither
-# the parameter nor the field. Range queries accept none of the SVS-VAMANA
-# parameters, which Redis documents as applying to KNN searches only.
+# The runtime parameters Redis accepts, by search kind and vector algorithm,
+# measured on Redis 8.2, 8.4 and 8.10 with hash and JSON storage. For a
+# parameter outside this table Redis returns "Invalid option" or "Invalid
+# attribute", naming neither the parameter nor the field. Range queries accept
+# none of the SVS-VAMANA parameters, which Redis documents as KNN-only. Redis
+# can still reject a parameter the table allows, for example EF_RUNTIME with
+# the ADHOC_BF hybrid policy, but its error then names the parameter.
 _VECTOR_RUNTIME_PARAMS: dict[str, dict[VectorIndexAlgorithm, frozenset[str]]] = {
     "KNN": {
         VectorIndexAlgorithm.FLAT: frozenset(),
@@ -129,6 +123,20 @@ _VECTOR_RUNTIME_PARAMS: dict[str, dict[VectorIndexAlgorithm, frozenset[str]]] = 
         VectorIndexAlgorithm.SVS_VAMANA: frozenset({"epsilon"}),
     },
 }
+
+# Every runtime parameter in the table, which is the name of the query
+# attribute that holds it on VectorQuery and VectorRangeQuery.
+_VECTOR_RUNTIME_PARAM_NAMES = tuple(
+    sorted(
+        frozenset().union(
+            *(
+                params
+                for kind in _VECTOR_RUNTIME_PARAMS.values()
+                for params in kind.values()
+            )
+        )
+    )
+)
 
 
 def _parse_batch_search_result(
@@ -814,10 +822,15 @@ class BaseSearchIndex:
                 num_results,
             )
 
-    def _check_query(self, query: BaseQuery) -> None:
-        """Validate a query, prefixing any validation error with "Invalid query"."""
+    def _check_query(
+        self, query: Any, validate: Callable[[Any], None] | None = None
+    ) -> None:
+        """Validate a query, prefixing any validation error with "Invalid query".
+
+        ``validate`` defaults to :meth:`_validate_query`.
+        """
         try:
-            self._validate_query(query)
+            (validate or self._validate_query)(query)
         except QueryValidationError as e:
             raise QueryValidationError(f"Invalid query: {str(e)}") from e
 
@@ -829,7 +842,7 @@ class BaseSearchIndex:
                 "KNN" if isinstance(query, VectorQuery) else "range",
                 {
                     name: getattr(query, name, None)
-                    for name in _VECTOR_RUNTIME_PARAMS_SET_ON_QUERIES
+                    for name in _VECTOR_RUNTIME_PARAM_NAMES
                 },
             )
 
@@ -896,13 +909,21 @@ class BaseSearchIndex:
             return
         supported = _VECTOR_RUNTIME_PARAMS[search_kind][algorithm]
         for param, value in params.items():
-            if value is not None and param not in supported:
-                allowed = ", ".join(sorted(supported)) or "none"
+            if value is None or param in supported:
+                continue
+            if not any(
+                param in s for s in _VECTOR_RUNTIME_PARAMS[search_kind].values()
+            ):
                 raise QueryValidationError(
-                    f"{param} is not supported in {search_kind} queries on vector field "
-                    f"'{field_name}', which uses the '{algorithm.value}' "
-                    f"algorithm. Supported runtime parameters: {allowed}."
+                    f"{param} is not supported in {search_kind} queries on any "
+                    f"vector algorithm; Redis accepts it only in KNN queries."
                 )
+            allowed = ", ".join(sorted(supported)) or "none"
+            raise QueryValidationError(
+                f"{param} is not supported in {search_kind} queries on vector field "
+                f"'{field_name}', which uses the '{algorithm.value}' "
+                f"algorithm. Supported runtime parameters: {allowed}."
+            )
 
     @property
     def name(self) -> str:
@@ -2291,7 +2312,7 @@ class SearchIndex(BaseSearchIndex):
             results = index.query(hybrid_query)
 
         """
-        self._validate_hybrid_query(query)
+        self._check_query(query, self._validate_hybrid_query)
         index = self._redis_client.ft(self.schema.index.name)
 
         results = index.hybrid_search(
@@ -3645,7 +3666,7 @@ class AsyncSearchIndex(BaseSearchIndex):
             results = await async_index.query(hybrid_query)
 
         """
-        self._validate_hybrid_query(query)
+        self._check_query(query, self._validate_hybrid_query)
         client = await self._get_client()
         index = client.ft(self.schema.index.name)
 

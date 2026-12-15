@@ -60,9 +60,10 @@ When each error is raised
        created with ``validate_on_load=True``.
      - ``load()``
    * - :class:`QueryValidationError`
-     - A query is not valid for the index it targets, for example setting
-       ``ef_runtime`` on a vector field that uses the ``flat`` algorithm.
-     - ``query()``
+     - A query is not valid for the index it targets, for example setting a
+       runtime parameter such as ``ef_runtime`` that the vector field's
+       algorithm doesn't accept.
+     - ``query()``, ``batch_query()``
    * - :class:`RedisSearchError`
      - An index or search operation fails, including errors returned by Redis
        itself.
