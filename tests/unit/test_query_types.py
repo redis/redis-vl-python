@@ -866,12 +866,13 @@ def test_vector_range_query_error_handling():
 def test_vector_range_query_search_window_size():
     """Test that VectorRangeQuery correctly handles search_window_size parameter (SVS-VAMANA)."""
     # Create a range query with search_window_size
-    range_query = VectorRangeQuery(
-        [0.1, 0.2, 0.3, 0.4],
-        "vector_field",
-        distance_threshold=0.3,
-        search_window_size=40,
-    )
+    with pytest.warns(DeprecationWarning, match="search_window_size"):
+        range_query = VectorRangeQuery(
+            [0.1, 0.2, 0.3, 0.4],
+            "vector_field",
+            distance_threshold=0.3,
+            search_window_size=40,
+        )
 
     # Check properties
     assert range_query.search_window_size == 40
@@ -884,7 +885,10 @@ def test_vector_range_query_search_window_size():
 def test_vector_range_query_invalid_search_window_size():
     """Test error handling for invalid search_window_size values in VectorRangeQuery."""
     # Test with invalid type
-    with pytest.raises(TypeError, match="search_window_size must be an integer"):
+    with (
+        pytest.warns(DeprecationWarning),
+        pytest.raises(TypeError, match="search_window_size must be an integer"),
+    ):
         VectorRangeQuery(
             [0.1, 0.2, 0.3, 0.4],
             "vector_field",
@@ -893,7 +897,10 @@ def test_vector_range_query_invalid_search_window_size():
         )
 
     # Test with invalid value
-    with pytest.raises(ValueError, match="search_window_size must be positive"):
+    with (
+        pytest.warns(DeprecationWarning),
+        pytest.raises(ValueError, match="search_window_size must be positive"),
+    ):
         VectorRangeQuery(
             [0.1, 0.2, 0.3, 0.4],
             "vector_field",
@@ -906,12 +913,13 @@ def test_vector_range_query_use_search_history():
     """Test that VectorRangeQuery correctly handles use_search_history parameter (SVS-VAMANA)."""
     # Test with valid values
     for value in ["OFF", "ON", "AUTO"]:
-        range_query = VectorRangeQuery(
-            [0.1, 0.2, 0.3, 0.4],
-            "vector_field",
-            distance_threshold=0.3,
-            use_search_history=value,
-        )
+        with pytest.warns(DeprecationWarning, match="use_search_history"):
+            range_query = VectorRangeQuery(
+                [0.1, 0.2, 0.3, 0.4],
+                "vector_field",
+                distance_threshold=0.3,
+                use_search_history=value,
+            )
 
         # Check properties
         assert range_query.use_search_history == value
@@ -924,8 +932,11 @@ def test_vector_range_query_use_search_history():
 def test_vector_range_query_invalid_use_search_history():
     """Test error handling for invalid use_search_history values in VectorRangeQuery."""
     # Test with invalid value
-    with pytest.raises(
-        ValueError, match="use_search_history must be one of OFF, ON, AUTO"
+    with (
+        pytest.warns(DeprecationWarning),
+        pytest.raises(
+            ValueError, match="use_search_history must be one of OFF, ON, AUTO"
+        ),
     ):
         VectorRangeQuery(
             [0.1, 0.2, 0.3, 0.4],
@@ -938,12 +949,13 @@ def test_vector_range_query_invalid_use_search_history():
 def test_vector_range_query_search_buffer_capacity():
     """Test that VectorRangeQuery correctly handles search_buffer_capacity parameter (SVS-VAMANA)."""
     # Create a range query with search_buffer_capacity
-    range_query = VectorRangeQuery(
-        [0.1, 0.2, 0.3, 0.4],
-        "vector_field",
-        distance_threshold=0.3,
-        search_buffer_capacity=50,
-    )
+    with pytest.warns(DeprecationWarning, match="search_buffer_capacity"):
+        range_query = VectorRangeQuery(
+            [0.1, 0.2, 0.3, 0.4],
+            "vector_field",
+            distance_threshold=0.3,
+            search_buffer_capacity=50,
+        )
 
     # Check properties
     assert range_query.search_buffer_capacity == 50
@@ -954,16 +966,24 @@ def test_vector_range_query_search_buffer_capacity():
 
 
 def test_vector_range_query_all_svs_params():
-    """Test VectorRangeQuery with all SVS-VAMANA runtime parameters."""
-    range_query = VectorRangeQuery(
-        [0.1, 0.2, 0.3, 0.4],
-        "vector_field",
-        distance_threshold=0.3,
-        epsilon=0.05,
-        search_window_size=40,
-        use_search_history="ON",
-        search_buffer_capacity=50,
-    )
+    """Test VectorRangeQuery with all SVS-VAMANA runtime parameters, which are
+    deprecated: one warning per argument and per setter call, pointing at the
+    caller, and none for epsilon."""
+    with pytest.warns(DeprecationWarning, match="VectorQuery") as record:
+        range_query = VectorRangeQuery(
+            [0.1, 0.2, 0.3, 0.4],
+            "vector_field",
+            distance_threshold=0.3,
+            epsilon=0.05,
+            search_window_size=40,
+            use_search_history="ON",
+            search_buffer_capacity=50,
+        )
+        range_query.set_search_window_size(40)
+        range_query.set_use_search_history("ON")
+        range_query.set_search_buffer_capacity(50)
+    assert len(record) == 6
+    assert {w.filename for w in record} == {__file__}
 
     # Check all properties
     assert range_query.epsilon == 0.05

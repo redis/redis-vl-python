@@ -643,6 +643,8 @@ _RUNTIME_PARAM_QUERIES = {
 }
 
 
+# The range-search_window_size case uses a deprecated argument on purpose.
+@pytest.mark.filterwarnings("ignore:The search_window_size argument:DeprecationWarning")
 @pytest.mark.parametrize("case", _RUNTIME_PARAM_QUERIES)
 def test_runtime_params_checked_against_vector_algorithm(vector_algorithm_index, case):
     make_query, param, supported_by = _RUNTIME_PARAM_QUERIES[case]

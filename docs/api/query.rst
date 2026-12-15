@@ -86,7 +86,9 @@ VectorRangeQuery
    Redis accepts the SVS-VAMANA parameters ``search_window_size``, ``use_search_history``
    and ``search_buffer_capacity`` only in KNN queries, so a range query that sets any of
    them raises :class:`~redisvl.exceptions.QueryValidationError`. Use them with
-   :class:`VectorQuery`.
+   :class:`VectorQuery`. On VectorRangeQuery these three arguments and their setters
+   are deprecated, emit a ``DeprecationWarning``, and will be removed in a future
+   release.
 
    Example:
 

@@ -1,3 +1,4 @@
+import warnings
 from enum import StrEnum
 from typing import Any, Self
 
@@ -17,6 +18,21 @@ logger = get_logger(__name__)
 # - Tuple[str, str]: (field_name, direction)
 # - List: list of field names or tuples
 SortSpec = str | tuple[str, str] | list[str | tuple[str, str]]
+
+
+def _warn_knn_only_range_param(subject: str) -> None:
+    """Warn that a VectorRangeQuery SVS-VAMANA argument or setter is deprecated.
+
+    The stack level points at the caller of the public constructor or setter
+    that calls this helper.
+    """
+    warnings.warn(
+        f"{subject} is deprecated and will be removed in a future release. "
+        "Redis accepts it only in KNN queries, so a range query that sets it "
+        "can never run. Use VectorQuery for KNN searches.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
 
 
 class BaseQuery(RedisQuery):
@@ -879,18 +895,21 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
                 This controls how extensive the search is beyond the specified radius.
                 Higher values increase recall at the expense of performance.
                 Defaults to None, which uses the index-defined epsilon (typically 0.01).
-            search_window_size (Optional[int]): The SVS-VAMANA search window size.
-                Redis accepts it only in KNN queries, so SearchIndex.query() raises
-                QueryValidationError for a range query that sets it. Use VectorQuery.
-                Defaults to None.
-            use_search_history (Optional[str]): The SVS-VAMANA search history option, one of
-                "OFF", "ON" or "AUTO". Redis accepts it only in KNN queries, so
-                SearchIndex.query() raises QueryValidationError for a range query that
-                sets it. Use VectorQuery. Defaults to None.
-            search_buffer_capacity (Optional[int]): The SVS-VAMANA search buffer capacity.
-                Redis accepts it only in KNN queries, so SearchIndex.query() raises
-                QueryValidationError for a range query that sets it. Use VectorQuery.
-                Defaults to None.
+            search_window_size (Optional[int]): Deprecated, and will be removed
+                in a future release. The SVS-VAMANA search window size. Redis
+                accepts it only in KNN queries, so SearchIndex.query() raises
+                QueryValidationError for a range query that sets it. Use
+                VectorQuery. Defaults to None.
+            use_search_history (Optional[str]): Deprecated, and will be removed
+                in a future release. The SVS-VAMANA search history option, one
+                of "OFF", "ON" or "AUTO". Redis accepts it only in KNN queries,
+                so SearchIndex.query() raises QueryValidationError for a range
+                query that sets it. Use VectorQuery. Defaults to None.
+            search_buffer_capacity (Optional[int]): Deprecated, and will be
+                removed in a future release. The SVS-VAMANA search buffer
+                capacity. Redis accepts it only in KNN queries, so
+                SearchIndex.query() raises QueryValidationError for a range
+                query that sets it. Use VectorQuery. Defaults to None.
             num_results (int): The MAX number of results to return.
                 Defaults to 10.
             return_score (bool, optional): Whether to return the vector
@@ -957,13 +976,22 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
             self.set_epsilon(epsilon)
 
         if search_window_size is not None:
-            self.set_search_window_size(search_window_size)
+            _warn_knn_only_range_param(
+                "The search_window_size argument of VectorRangeQuery"
+            )
+            self._set_search_window_size(search_window_size)
 
         if use_search_history is not None:
-            self.set_use_search_history(use_search_history)
+            _warn_knn_only_range_param(
+                "The use_search_history argument of VectorRangeQuery"
+            )
+            self._set_use_search_history(use_search_history)
 
         if search_buffer_capacity is not None:
-            self.set_search_buffer_capacity(search_buffer_capacity)
+            _warn_knn_only_range_param(
+                "The search_buffer_capacity argument of VectorRangeQuery"
+            )
+            self._set_search_buffer_capacity(search_buffer_capacity)
 
         if hybrid_policy is not None:
             self.set_hybrid_policy(hybrid_policy)
@@ -1051,9 +1079,10 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     def set_search_window_size(self, search_window_size: int):
         """Set the SEARCH_WINDOW_SIZE parameter for the range query.
 
-        Redis accepts SEARCH_WINDOW_SIZE only in KNN queries, so
-        SearchIndex.query() raises QueryValidationError for a range query that
-        sets it. Use VectorQuery instead.
+        Deprecated, and will be removed in a future release. Redis accepts
+        SEARCH_WINDOW_SIZE only in KNN queries, so SearchIndex.query() raises
+        QueryValidationError for a range query that sets it. Use VectorQuery
+        instead.
 
         Args:
             search_window_size (int): The SVS-VAMANA search window size.
@@ -1062,6 +1091,11 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
             TypeError: If search_window_size is not an integer
             ValueError: If search_window_size is not positive
         """
+        _warn_knn_only_range_param("VectorRangeQuery.set_search_window_size()")
+        self._set_search_window_size(search_window_size)
+
+    def _set_search_window_size(self, search_window_size: int) -> None:
+        """Validate and store SEARCH_WINDOW_SIZE without a deprecation warning."""
         if not isinstance(search_window_size, int):
             raise TypeError("search_window_size must be an integer")
         if search_window_size <= 0:
@@ -1074,9 +1108,10 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     def set_use_search_history(self, use_search_history: str):
         """Set the USE_SEARCH_HISTORY parameter for the range query.
 
-        Redis accepts USE_SEARCH_HISTORY only in KNN queries, so
-        SearchIndex.query() raises QueryValidationError for a range query that
-        sets it. Use VectorQuery instead.
+        Deprecated, and will be removed in a future release. Redis accepts
+        USE_SEARCH_HISTORY only in KNN queries, so SearchIndex.query() raises
+        QueryValidationError for a range query that sets it. Use VectorQuery
+        instead.
 
         Args:
             use_search_history (str): Controls whether to use the search buffer or entire history.
@@ -1086,6 +1121,11 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
             TypeError: If use_search_history is not a string
             ValueError: If use_search_history is not one of the valid options
         """
+        _warn_knn_only_range_param("VectorRangeQuery.set_use_search_history()")
+        self._set_use_search_history(use_search_history)
+
+    def _set_use_search_history(self, use_search_history: str) -> None:
+        """Validate and store USE_SEARCH_HISTORY without a deprecation warning."""
         if not isinstance(use_search_history, str):
             raise TypeError("use_search_history must be a string")
         valid_options = ["OFF", "ON", "AUTO"]
@@ -1101,9 +1141,10 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     def set_search_buffer_capacity(self, search_buffer_capacity: int):
         """Set the SEARCH_BUFFER_CAPACITY parameter for the range query.
 
-        Redis accepts SEARCH_BUFFER_CAPACITY only in KNN queries, so
-        SearchIndex.query() raises QueryValidationError for a range query that
-        sets it. Use VectorQuery instead.
+        Deprecated, and will be removed in a future release. Redis accepts
+        SEARCH_BUFFER_CAPACITY only in KNN queries, so SearchIndex.query() raises
+        QueryValidationError for a range query that sets it. Use VectorQuery
+        instead.
 
         Args:
             search_buffer_capacity (int): Tuning parameter for SVS-VAMANA indexes using
@@ -1113,6 +1154,11 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
             TypeError: If search_buffer_capacity is not an integer
             ValueError: If search_buffer_capacity is not positive
         """
+        _warn_knn_only_range_param("VectorRangeQuery.set_search_buffer_capacity()")
+        self._set_search_buffer_capacity(search_buffer_capacity)
+
+    def _set_search_buffer_capacity(self, search_buffer_capacity: int) -> None:
+        """Validate and store SEARCH_BUFFER_CAPACITY without a deprecation warning."""
         if not isinstance(search_buffer_capacity, int):
             raise TypeError("search_buffer_capacity must be an integer")
         if search_buffer_capacity <= 0:
