@@ -88,7 +88,8 @@ VectorRangeQuery
    them raises :class:`~redisvl.exceptions.QueryValidationError`. Use them with
    :class:`VectorQuery`. On VectorRangeQuery these three arguments and their setters
    are deprecated, emit a ``DeprecationWarning``, and will be removed in a future
-   release.
+   release, together with the read-only properties of the same names, which emit
+   no warning.
 
    Example:
 

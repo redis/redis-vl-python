@@ -1264,6 +1264,9 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     def search_window_size(self) -> int | None:
         """Return the SEARCH_WINDOW_SIZE parameter for the query.
 
+        Deprecated, and will be removed in a future release together with the
+        search_window_size argument and setter. Reading it emits no warning.
+
         Returns:
             Optional[int]: The SEARCH_WINDOW_SIZE value for the query.
         """
@@ -1273,6 +1276,9 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     def use_search_history(self) -> str | None:
         """Return the USE_SEARCH_HISTORY parameter for the query.
 
+        Deprecated, and will be removed in a future release together with the
+        use_search_history argument and setter. Reading it emits no warning.
+
         Returns:
             Optional[str]: The USE_SEARCH_HISTORY value for the query.
         """
@@ -1281,6 +1287,9 @@ class VectorRangeQuery(BaseVectorQuery, BaseQuery):
     @property
     def search_buffer_capacity(self) -> int | None:
         """Return the SEARCH_BUFFER_CAPACITY parameter for the query.
+
+        Deprecated, and will be removed in a future release together with the
+        search_buffer_capacity argument and setter. Reading it emits no warning.
 
         Returns:
             Optional[int]: The SEARCH_BUFFER_CAPACITY value for the query.
