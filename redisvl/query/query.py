@@ -29,7 +29,8 @@ def _warn_knn_only_range_param(subject: str) -> None:
     warnings.warn(
         f"{subject} is deprecated and will be removed in a future release. "
         "Redis accepts it only in KNN queries, so a range query that sets it "
-        "can never run. Use VectorQuery for KNN searches.",
+        "can never run. Use VectorQuery for KNN searches, or epsilon to tune "
+        "a range query.",
         DeprecationWarning,
         stacklevel=3,
     )

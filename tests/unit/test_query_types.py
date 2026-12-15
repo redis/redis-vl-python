@@ -14,6 +14,7 @@ from redisvl.query import CountQuery, FilterQuery, RangeQuery, TextQuery, Vector
 from redisvl.query.filter import Tag
 from redisvl.query.query import VectorRangeQuery
 from redisvl.schema import IndexSchema
+from redisvl.utils.utils import assert_no_warnings
 
 # Sample data for testing
 sample_vector = [0.1, 0.2, 0.3, 0.4]
@@ -984,6 +985,20 @@ def test_vector_range_query_all_svs_params():
         range_query.set_search_buffer_capacity(50)
     assert len(record) == 6
     assert {w.filename for w in record} == {__file__}
+
+    # The None defaults, used by every caller that leaves these out, and the
+    # read-only properties stay silent.
+    with assert_no_warnings():
+        silent = VectorRangeQuery(
+            [0.1, 0.2, 0.3, 0.4],
+            "vector_field",
+            search_window_size=None,
+            use_search_history=None,
+            search_buffer_capacity=None,
+        )
+        assert silent.search_window_size is None
+        assert silent.use_search_history is None
+        assert silent.search_buffer_capacity is None
 
     # Check all properties
     assert range_query.epsilon == 0.05
