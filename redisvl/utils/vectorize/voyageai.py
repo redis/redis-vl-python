@@ -434,6 +434,7 @@ class VoyageAIVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_not_exception_type(TypeError),
+        reraise=True,
     )
     def _embed_many(
         self, contents: list[Any], batch_size: int | None = None, **kwargs
@@ -585,6 +586,7 @@ class VoyageAIVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_not_exception_type(TypeError),
+        reraise=True,
     )
     async def _aembed_many(
         self, contents: list[Any], batch_size: int | None = None, **kwargs

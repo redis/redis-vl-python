@@ -278,6 +278,7 @@ class BedrockVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_exception(_is_retryable),
+        reraise=True,
     )
     def _embed(self, content: Any, **kwargs) -> list[float]:
         """
@@ -318,6 +319,7 @@ class BedrockVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_exception(_is_retryable),
+        reraise=True,
     )
     def _embed_many(
         self, contents: list[Any], batch_size: int = 10, **kwargs

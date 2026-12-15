@@ -298,7 +298,7 @@ class VertexAIVectorizer(BaseVectorizer):
     @retry(
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
-        retry=retry_if_not_exception_type((TypeError, ValueError)),
+        retry=retry_if_not_exception_type((TypeError, ValueError, NotImplementedError)),
     )
     def _embed_many(
         self, contents: list[str], batch_size: int = 10, **kwargs
@@ -315,6 +315,8 @@ class VertexAIVectorizer(BaseVectorizer):
             List[List[float]]: List of vector embeddings as lists of floats
 
         Raises:
+            NotImplementedError: If the model is multimodal
+            TypeError: If contents is not a list of strings
             ValueError: If embedding fails
         """
         if self.is_multimodal:

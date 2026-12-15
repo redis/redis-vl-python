@@ -165,6 +165,7 @@ class OpenAITextVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_not_exception_type(TypeError),
+        reraise=True,
     )
     def _embed(self, content: str, **kwargs) -> list[float]:
         """Generate a vector embedding for a single text using the OpenAI API.
@@ -195,6 +196,7 @@ class OpenAITextVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_not_exception_type(TypeError),
+        reraise=True,
     )
     def _embed_many(
         self,
@@ -236,6 +238,7 @@ class OpenAITextVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_not_exception_type(TypeError),
+        reraise=True,
     )
     async def _aembed(self, content: str, **kwargs) -> list[float]:
         """Asynchronously generate a vector embedding for a single text using the OpenAI API.
@@ -266,6 +269,7 @@ class OpenAITextVectorizer(BaseVectorizer):
         wait=wait_random_exponential(min=1, max=60),
         stop=stop_after_attempt(6),
         retry=retry_if_not_exception_type(TypeError),
+        reraise=True,
     )
     async def _aembed_many(
         self,
