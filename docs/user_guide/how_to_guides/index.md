@@ -8,7 +8,7 @@ How-to guides are **task-oriented** recipes that help you accomplish specific go
 :::{grid-item-card} 🤖 LLM Extensions
 
 - [Cache LLM Responses](../03_llmcache.ipynb): semantic caching to reduce costs and latency
-- [Use LangCache as the LLM cache](../13_langcache_semantic_cache.ipynb): managed cache service with LangCache
+- [Use LangCache as the LLM cache](../13_langcache_semantic_cache.ipynb): managed cache service with LangCache (deprecated)
 - [Manage LLM Message History](../07_message_history.ipynb): persistent chat history with relevancy retrieval
 - [Route Queries with SemanticRouter](../08_semantic_router.ipynb): classify intents and route queries
 - [Observe the Semantic Cache with OpenTelemetry](observability.md): traces, hit rate and match distances for threshold tuning
@@ -55,7 +55,7 @@ How-to guides are **task-oriented** recipes that help you accomplish specific go
 | I want to... | Guide |
 |--------------|-------|
 | Cache LLM responses | [Cache LLM Responses](../03_llmcache.ipynb) |
-| Use LangCache (managed) for LLM caching | [Use LangCache as the LLM cache](../13_langcache_semantic_cache.ipynb) |
+| Use LangCache (managed, deprecated) for LLM caching | [Use LangCache as the LLM cache](../13_langcache_semantic_cache.ipynb) |
 | Store chat history | [Manage LLM Message History](../07_message_history.ipynb) |
 | Route queries by intent | [Route Queries with SemanticRouter](../08_semantic_router.ipynb) |
 | Monitor cache hit rate and tune the threshold | [Observe the Semantic Cache with OpenTelemetry](observability.md) |

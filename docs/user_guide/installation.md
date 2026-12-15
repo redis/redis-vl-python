@@ -33,7 +33,7 @@ $ pip install redisvl[bedrock]             # AWS Bedrock embeddings
 
 # Other optional features
 $ pip install redisvl[mcp]                 # RedisVL MCP server support (Python 3.11+)
-$ pip install redisvl[langcache]           # LangCache managed service integration
+$ pip install redisvl[langcache]           # LangCache managed service integration (deprecated)
 $ pip install redisvl[sql-redis]           # SQL query support
 $ pip install redisvl[otel]                # OpenTelemetry traces and metrics (API only)
 ```
