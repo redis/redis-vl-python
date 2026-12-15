@@ -236,8 +236,8 @@ class BaseVectorFieldAttributes(BaseModel):
     @field_validator("algorithm", "datatype", "distance_metric", mode="before")
     @classmethod
     def uppercase_strings(cls, v):
-        """Validate that provided values are cast to uppercase"""
-        return v.upper()
+        """Uppercase string values; leave other input for pydantic to reject"""
+        return v.upper() if isinstance(v, (str, bytes)) else v
 
     @property
     def field_data(self) -> dict[str, Any]:
@@ -678,7 +678,12 @@ class FieldFactory:
         if "dims" not in attrs:
             raise ValueError("Must provide dims param for the vector field.")
 
-        algorithm = attrs["algorithm"].lower()
+        algorithm = attrs["algorithm"]
+        if not isinstance(algorithm, str):
+            raise ValueError(
+                f"Vector field algorithm must be a string, got {algorithm!r}"
+            )
+        algorithm = algorithm.lower()
         if algorithm not in VECTOR_FIELD_TYPE_MAP:
             raise ValueError(f"Unknown vector field algorithm: {algorithm}")
 

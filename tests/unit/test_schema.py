@@ -2,6 +2,7 @@ import os
 import pathlib
 
 import pytest
+from pydantic import ValidationError
 
 from redisvl.schema.fields import CompressionType, TagField, TextField
 from redisvl.schema.schema import IndexSchema, StorageType
@@ -346,3 +347,17 @@ def test_svs_vamana_compression_yaml_round_trip(tmp_path, member):
     # Lower-case input is normalized; pin the canonical FT.CREATE argument
     args = loaded_schema.fields["vector"].as_redis_field().args
     assert args[args.index("COMPRESSION") + 1] == member.value
+
+
+@pytest.mark.parametrize("attr", ["algorithm", "datatype", "distance_metric"])
+@pytest.mark.parametrize("value", [None, 3])
+def test_non_string_vector_attr_raises_validation_error(attr, value):
+    """Non-string enum attributes fail validation instead of crashing."""
+    attrs = {"algorithm": "svs-vamana", "dims": 8, attr: value}
+    with pytest.raises(ValidationError):
+        IndexSchema.from_dict(
+            {
+                "index": {"name": "test_idx", "prefix": "test"},
+                "fields": [{"name": "vector", "type": "vector", "attrs": attrs}],
+            }
+        )
