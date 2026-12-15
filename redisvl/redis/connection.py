@@ -22,6 +22,7 @@ from redis.connection import SSLConnection, UnixDomainSocketConnection
 from redis.exceptions import ResponseError
 from redis.retry import Retry
 from redis.sentinel import Sentinel, SentinelConnectionPool
+from redis.utils import compare_versions
 
 try:
     # redis-py 7.2+ identifies connections through DriverInfo, which 8.1
@@ -186,22 +187,9 @@ def is_version_gte(version1: str, version2: str) -> bool:
     Returns:
         bool: True if version1 >= version2, False otherwise.
     """
-    v1_parts = list(map(int, version1.split(".")))
-    v2_parts = list(map(int, version2.split(".")))
-
-    for v1, v2 in zip(v1_parts, v2_parts):
-        if v1 < v2:
-            return False
-        elif v1 > v2:
-            return True
-
-    # If the versions are equal so far, compare the lengths of the version parts
-    if len(v1_parts) < len(v2_parts):
-        return False
-    elif len(v1_parts) > len(v2_parts):
-        return True
-
-    return True
+    # compare_versions pads missing trailing parts with zeros, so "8.2"
+    # equals "8.2.0". It returns -1 when version1 is greater and 0 when equal.
+    return compare_versions(version1, version2) <= 0
 
 
 def unpack_redis_modules(module_list: list[dict[str, Any]]) -> dict[str, Any]:
