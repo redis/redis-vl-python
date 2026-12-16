@@ -12,7 +12,7 @@ class SQLQuery:
     This class allows users to write SQL SELECT statements that are
     automatically translated into Redis FT.SEARCH or FT.AGGREGATE commands.
 
-    For TEXT fields with ``sql-redis >= 0.4.0``:
+    For TEXT fields:
 
     - ``=`` performs exact phrase or exact-term matching
     - ``LIKE`` performs wildcard/pattern matching using SQL ``%`` wildcards
@@ -24,7 +24,7 @@ class SQLQuery:
     - ``vector_distance(field, :vec)`` / ``cosine_distance(field, :vec)`` perform
       KNN vector similarity search (pass the query vector via ``params``)
     - ``hybrid_vector_search(cosine_distance(field, :vec), fulltext(field, 'query'), rrf())`` fuses a text and a vector query server-side via Redis ``FT.HYBRID``
-      (requires ``sql-redis >= 0.7.0``, Redis 8.4+, and redis-py >= 7.1.0). Use
+      (requires Redis 8.4+). Use
       ``rrf()`` or ``linear()`` to select the fusion method
 
     .. code-block:: python
@@ -70,7 +70,7 @@ class SQLQuery:
                 cost vs repeated-query performance across many indexes.
 
         Note:
-            ``sql-redis >= 0.4.0`` uses explicit TEXT search operators.
+            TEXT search operators are explicit.
             Use ``=`` for exact phrase matching, ``LIKE`` for wildcard
             matching, ``fuzzy()`` for typo-tolerant matching, and
             ``fulltext()`` for tokenized search.

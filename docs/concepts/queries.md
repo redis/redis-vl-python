@@ -209,7 +209,13 @@ query = SQLQuery(
 - `"load_all"` preloads all schemas up front, which can help repeated query
   workloads that span many indexes.
 
-For TEXT fields with `sql-redis >= 0.4.0`:
+SQL queries work over both RESP2 and RESP3 connections. RedisVL opens its own
+connections on RESP2, but a client you pass in keeps its protocol, and redis-py
+8 defaults to RESP3. Rows are the same on both, except that a `score()`
+column comes back as a float on RESP3 and as a string on RESP2; `float()`
+converts either.
+
+For TEXT fields:
 
 - `=` performs exact phrase or exact-term matching
 - `LIKE` performs prefix/suffix/contains matching using SQL `%` wildcards

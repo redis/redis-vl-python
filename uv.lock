@@ -14,6 +14,11 @@ resolution-markers = [
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
 
+[options.exclude-newer-package]
+langcache = { timestamp = "0001-01-01T00:00:00Z", span = "P1D" }
+redis = { timestamp = "0001-01-01T00:00:00Z", span = "P1D" }
+sql-redis = { timestamp = "0001-01-01T00:00:00Z", span = "P1D" }
+
 [[package]]
 name = "accessible-pygments"
 version = "0.0.5"
@@ -4783,8 +4788,8 @@ requires-dist = [
     { name = "redis", specifier = ">=7.1,!=8.0.0,<9.0" },
     { name = "sentence-transformers", marker = "extra == 'all'", specifier = ">=5.2.0,<6" },
     { name = "sentence-transformers", marker = "extra == 'sentence-transformers'", specifier = ">=5.2.0,<6" },
-    { name = "sql-redis", marker = "extra == 'all'", specifier = ">=0.7.1" },
-    { name = "sql-redis", marker = "extra == 'sql-redis'", specifier = ">=0.7.1" },
+    { name = "sql-redis", marker = "extra == 'all'", specifier = ">=0.9.0" },
+    { name = "sql-redis", marker = "extra == 'sql-redis'", specifier = ">=0.9.0" },
     { name = "tenacity", specifier = ">=8.2.2" },
     { name = "urllib3", marker = "extra == 'all'", specifier = "<2.9.0" },
     { name = "urllib3", marker = "extra == 'bedrock'", specifier = "<2.9.0" },
@@ -5607,15 +5612,15 @@ wheels = [
 
 [[package]]
 name = "sql-redis"
-version = "0.7.1"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "redis" },
     { name = "sqlglot" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/25/8a/7fec9f4ff891dfeb271fe18cf67ac2de2e758ee2a473f9ca6f87c43fa100/sql_redis-0.7.1.tar.gz", hash = "sha256:be0e510afe75c5f023eedfc08b388db809fd5448ee322fb4e2b1ab7604a563c6", size = 240738, upload-time = "2026-06-25T15:30:36.28Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/d7/9cb10efdd06d215e38274da6b276965636579c4b58d523b240b33429a58f/sql_redis-0.9.0.tar.gz", hash = "sha256:f8eb48ffd240078793a63c63f4ba716d41c87d2e8528c4a47e918160c9642527", size = 239449, upload-time = "2026-12-16T08:36:11.473Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d4/03/0333cd203c68295fdee7f15120c50b84c23cc278e4c8a5a12e07c52cf8bc/sql_redis-0.7.1-py3-none-any.whl", hash = "sha256:2d42c116711f73d977d195948dcf03aecd8ee6b993905ab8a9139338d116a5a9", size = 52613, upload-time = "2026-06-25T15:30:35.278Z" },
+    { url = "https://files.pythonhosted.org/packages/82/88/dd411e3baf96d7e17909e3c0377d35f31017b087f105fafbb68fb6201403/sql_redis-0.9.0-py3-none-any.whl", hash = "sha256:d7b15732bdd6807ae6efdcdde95eb48bccd36298634af788fb4b9a666bc5bce0", size = 54269, upload-time = "2026-12-16T08:36:10.318Z" },
 ]
 
 [[package]]
