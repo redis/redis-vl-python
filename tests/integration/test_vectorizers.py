@@ -352,6 +352,24 @@ def test_bedrock_invalid_model():
         bedrock.embed("test")
 
 
+@pytest.mark.requires_api_keys
+def test_bedrock_nova_text_and_image(tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+    image_path = tmp_path / "square.png"
+    Image.new("RGB", (64, 64), (200, 30, 30)).save(image_path)
+
+    bedrock = BedrockVectorizer(
+        model="amazon.nova-2-multimodal-embeddings-v1:0",
+        api_config={"aws_region": "us-east-1"},
+        embedding_dimension=256,
+    )
+    assert bedrock.dims == 256
+    for content in (TEST_TEXT, image_path):
+        assert len(bedrock.embed(content)) == 256
+    assert len(bedrock.embed(TEST_TEXT, embedding_purpose="GENERIC_RETRIEVAL")) == 256
+    assert [len(e) for e in bedrock.embed_many([TEST_TEXT, image_path])] == [256, 256]
+
+
 def test_custom_vectorizer_embed(custom_embed_class, custom_embed_func):
     custom_wrapper = CustomVectorizer(embed=custom_embed_func)
     embedding = custom_wrapper.embed("This is a test sentence.")

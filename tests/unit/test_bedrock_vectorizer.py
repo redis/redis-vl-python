@@ -1,3 +1,6 @@
+import base64
+import io
+import json
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -263,3 +266,167 @@ def test_expired_sso_login_surfaces_from_constructor(
     ):
         BedrockVectorizer()
     invoke.assert_called_once()
+
+
+NOVA = "amazon.nova-2-multimodal-embeddings-v1:0"
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(8)
+PNG_B64 = base64.b64encode(PNG).decode()
+
+
+def _nova_body(params):
+    return {
+        "schemaVersion": "nova-multimodal-embed-v1",
+        "taskType": "SINGLE_EMBEDDING",
+        "singleEmbeddingParams": params,
+    }
+
+
+def _reply(response):
+    """An invoke_model side effect returning a fresh response body per call."""
+    return lambda **_: {"body": io.BytesIO(json.dumps(response).encode())}
+
+
+# The Titan rows pin the existing request bodies byte for byte.
+@pytest.mark.parametrize(
+    ("model", "image", "body", "response"),
+    [
+        (
+            "amazon.titan-embed-text-v2:0",
+            False,
+            {"inputText": "hello"},
+            {"embedding": [0.1, 0.2]},
+        ),
+        (
+            "amazon.titan-embed-image-v1",
+            True,
+            {"inputImage": PNG_B64},
+            {"embedding": [0.1, 0.2]},
+        ),
+        (
+            NOVA,
+            False,
+            _nova_body(
+                {
+                    "embeddingPurpose": "GENERIC_INDEX",
+                    "text": {"truncationMode": "NONE", "value": "hello"},
+                }
+            ),
+            {"embeddings": [{"embeddingType": "TEXT", "embedding": [0.1, 0.2]}]},
+        ),
+        (
+            NOVA,
+            True,
+            _nova_body(
+                {
+                    "embeddingPurpose": "GENERIC_INDEX",
+                    "image": {"format": "png", "source": {"bytes": PNG_B64}},
+                }
+            ),
+            {"embeddings": [{"embeddingType": "IMAGE", "embedding": [0.1, 0.2]}]},
+        ),
+    ],
+    ids=["titan-text", "titan-image", "nova-text", "nova-image"],
+)
+def test_request_and_response_schema(
+    bedrock_client_mock, tmp_path, model, image, body, response
+):
+    pytest.importorskip("botocore.exceptions")
+    content = tmp_path / "image.png" if image else "hello"
+    if image:
+        content.write_bytes(PNG)
+    vec = _make(model=model)
+    invoke_model = vec._client.invoke_model
+    invoke_model.side_effect = _reply(response)
+
+    purpose = {"embedding_purpose": "GENERIC_INDEX"}  # per call; Titan drops it
+    assert vec.embed(content, **purpose) == [0.1, 0.2]
+    assert vec.embed_many([content, content], **purpose) == [[0.1, 0.2], [0.1, 0.2]]
+    for call in invoke_model.call_args_list:
+        assert call.kwargs == {"modelId": model, "body": json.dumps(body)}
+
+
+def test_embedding_purpose_constructor_and_per_call(bedrock_client_mock):
+    pytest.importorskip("botocore.exceptions")
+    vec = _make(model=NOVA, embedding_purpose="CLASSIFICATION")
+    invoke_model = vec._client.invoke_model
+    invoke_model.side_effect = _reply({"embeddings": [{"embedding": [0.1]}]})
+
+    vec.embed("query", embedding_purpose="GENERIC_RETRIEVAL")
+    vec.embed("document")
+    vec.embed_many(["a", "b"], embedding_purpose="GENERIC_RETRIEVAL")
+
+    calls = invoke_model.call_args_list
+    assert [
+        json.loads(call.kwargs["body"])["singleEmbeddingParams"]["embeddingPurpose"]
+        for call in calls
+    ] == ["GENERIC_RETRIEVAL", "CLASSIFICATION"] + ["GENERIC_RETRIEVAL"] * 2
+    assert all(set(call.kwargs) == {"modelId", "body"} for call in calls)
+
+
+@pytest.mark.parametrize(("dimension", "dims"), [(None, 3072), (256, 256)])
+def test_embedding_dimension_sets_dims(bedrock_client_mock, dimension, dims):
+    pytest.importorskip("botocore.exceptions")
+
+    def invoke_model(modelId, body):
+        params = json.loads(body)["singleEmbeddingParams"]
+        size = params.get("embeddingDimension", 3072)
+        return _reply({"embeddings": [{"embedding": [0.0] * size}]})()
+
+    bedrock_client_mock.return_value.invoke_model.side_effect = invoke_model
+    assert BedrockVectorizer(model=NOVA, embedding_dimension=dimension).dims == dims
+
+
+def test_embedding_dimension_requires_nova(bedrock_client_mock):
+    with pytest.raises(ValueError, match="only supported for Amazon Nova"):
+        _make(embedding_dimension=256)
+    bedrock_client_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("header", "image_format"),
+    [
+        (b"\xff\xd8\xff\xe0", "jpeg"),
+        (b"GIF89a", "gif"),
+        (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "webp"),
+    ],
+)
+def test_nova_image_format_comes_from_bytes(
+    bedrock_client_mock, tmp_path, header, image_format
+):
+    pytest.importorskip("botocore.exceptions")
+    path = tmp_path / "image.png"  # the file name is not used
+    path.write_bytes(header)
+    vec = _make(model=NOVA)
+    vec._client.invoke_model.side_effect = _reply(
+        {"embeddings": [{"embedding": [0.1]}]}
+    )
+
+    vec.embed(path)
+    body = json.loads(vec._client.invoke_model.call_args.kwargs["body"])
+    assert body["singleEmbeddingParams"]["image"]["format"] == image_format
+
+
+def test_nova_rejects_unsupported_image_format(bedrock_client_mock, tmp_path):
+    pytest.importorskip("botocore.exceptions")
+    path = tmp_path / "image.bmp"
+    path.write_bytes(b"BM\x00\x00")
+    vec = _make(model=NOVA)
+
+    with pytest.raises(TypeError, match="PNG, JPEG, GIF or WEBP"):
+        vec.embed(path)
+    with pytest.raises(TypeError, match="PNG, JPEG, GIF or WEBP"):
+        vec.embed_many([path])
+    vec._client.invoke_model.assert_not_called()
+
+
+def test_nova_pil_image_is_sent_as_png(bedrock_client_mock):
+    pytest.importorskip("botocore.exceptions")
+    Image = pytest.importorskip("PIL.Image")
+    vec = _make(model=NOVA)
+    vec._client.invoke_model.side_effect = _reply(
+        {"embeddings": [{"embedding": [0.1]}]}
+    )
+
+    vec.embed(Image.new("RGB", (1, 1)))
+    body = json.loads(vec._client.invoke_model.call_args.kwargs["body"])
+    assert body["singleEmbeddingParams"]["image"]["format"] == "png"
