@@ -1,3 +1,4 @@
+from copy import deepcopy
 from random import choice
 from unittest import mock
 
@@ -6,10 +7,15 @@ import redis
 from redis import Redis
 from redis.exceptions import NoPermissionError
 
-from redisvl.exceptions import QueryValidationError, RedisSearchError, RedisVLError
+from redisvl.exceptions import (
+    QueryValidationError,
+    RedisSearchError,
+    RedisVLError,
+    SchemaValidationError,
+)
 from redisvl.index import SearchIndex
 from redisvl.query import TextQuery, VectorQuery
-from redisvl.query.filter import Text
+from redisvl.query.filter import Num, Text
 from redisvl.query.query import FilterQuery
 from redisvl.redis.connection import RedisConnectionFactory
 from redisvl.redis.utils import array_to_buffer, convert_bytes
@@ -926,6 +932,47 @@ def test_search_index_validates_query_with_hnsw_algorithm(hnsw_index, sample_dat
     )
     # Should not raise
     hnsw_index.query(query)
+
+
+def test_search_index_json_validate_keeps_document(client, redis_test_name):
+    """Validation converts values at their own path and stores the rest as is."""
+    name = redis_test_name("json_validate")
+    index = SearchIndex.from_dict(
+        {
+            "index": {"name": name, "prefix": name, "storage_type": "json"},
+            "fields": [
+                {"name": "user", "type": "tag", "path": "$.metadata.user"},
+                {"name": "age", "type": "numeric", "path": "$.metadata.age"},
+                {"name": "tags", "type": "tag", "path": "$.tags[*]"},
+            ],
+        },
+        redis_client=client,
+        validate_on_load=True,
+    )
+    doc = {
+        "id": "1",
+        "metadata": {"user": "mary", "age": "42", "plan": "pro"},
+        "tags": ["a", "b"],
+    }
+    original = deepcopy(doc)
+    invalid = {"id": "2", "metadata": {"age": "unknown"}}
+
+    index.create(overwrite=True, drop=True)
+    try:
+        index.load([doc], id_field="id")
+        with pytest.raises(SchemaValidationError):
+            index.load([invalid], id_field="id")
+
+        assert doc == original
+        assert index.fetch("1") == {
+            "id": "1",
+            "metadata": {"user": "mary", "age": 42, "plan": "pro"},
+            "tags": ["a", "b"],
+        }
+        assert index.fetch("2") is None
+        assert index.query(FilterQuery(filter_expression=Num("age") == 42))
+    finally:
+        index.delete(drop=True)
 
 
 @pytest.mark.parametrize("ttl", [None, 30])
