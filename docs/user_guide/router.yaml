@@ -32,6 +32,7 @@ routes:
 vectorizer:
   type: hf
   model: sentence-transformers/all-mpnet-base-v2
+  dtype: float32
 routing_config:
   max_k: 3
   aggregation_method: min
