@@ -31,7 +31,7 @@ format: ## Format code with isort and black
 
 check-format: ## Check code formatting
 	@echo "🔍 Checking code formatting"
-	uv run black --target-version py311 --check ./redisvl
+	uv run black --target-version py311 --check ./redisvl ./tests/
 
 sort-imports: ## Sort imports with isort
 	@echo "📦 Sorting imports"
@@ -39,7 +39,7 @@ sort-imports: ## Sort imports with isort
 
 check-sort-imports: ## Check import sorting
 	@echo "🔍 Checking import sorting"
-	uv run isort ./redisvl --check-only --profile black
+	uv run isort ./redisvl ./tests/ --check-only --profile black
 
 check-lint: ## Run pylint
 	@echo "🔍 Running pylint"
