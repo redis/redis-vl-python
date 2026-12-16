@@ -1090,6 +1090,7 @@ class SemanticRouter(BaseModel):
             "vectorizer": {
                 "type": self.vectorizer.type,
                 "model": self.vectorizer.model,
+                "dtype": self.vectorizer.dtype,
             },
             "routing_config": model_to_dict(self.routing_config),
         }

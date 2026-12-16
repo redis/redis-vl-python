@@ -135,7 +135,7 @@ def _router_whose_config_save_raises(error):
     router = SemanticRouter.model_construct(
         name="r",
         routes=[Route(name="greeting", references=["hello"])],
-        vectorizer=SimpleNamespace(type="hf", model="m"),
+        vectorizer=SimpleNamespace(type="hf", model="m", dtype="float32"),
         routing_config=RoutingConfig(),
     )
     router._index = MagicMock()
