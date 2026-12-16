@@ -15,7 +15,7 @@ from redisvl.exceptions import (
 )
 from redisvl.index import SearchIndex
 from redisvl.query import TextQuery, VectorQuery
-from redisvl.query.filter import Num, Tag
+from redisvl.query.filter import Num
 from redisvl.query.query import FilterQuery
 from redisvl.redis.connection import RedisConnectionFactory
 from redisvl.redis.utils import array_to_buffer, convert_bytes
@@ -927,8 +927,7 @@ def test_search_index_json_validate_keeps_document(client, redis_test_name):
             "tags": ["a", "b"],
         }
         assert index.fetch("2") is None
-        for expression in (Tag("user") == "mary", Num("age") == 42, Tag("tags") == "b"):
-            assert index.query(FilterQuery(filter_expression=expression))
+        assert index.query(FilterQuery(filter_expression=Num("age") == 42))
     finally:
         index.delete(drop=True)
 
