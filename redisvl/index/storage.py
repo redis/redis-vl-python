@@ -1,5 +1,6 @@
 import json
 from collections.abc import Collection
+from copy import deepcopy
 from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, ValidationError
@@ -12,7 +13,7 @@ from redis.typing import EncodableT
 from redisvl.exceptions import SchemaValidationError
 from redisvl.redis.utils import convert_bytes
 from redisvl.schema import IndexSchema
-from redisvl.schema.validation import validate_object
+from redisvl.schema.validation import update_at_json_path, validate_object
 from redisvl.types import (
     AsyncRedisClient,
     AsyncRedisClientOrPipeline,
@@ -706,6 +707,29 @@ class JsonStorage(BaseStorage):
 
     type: IndexType = IndexType.JSON
     """JSON data type for the index"""
+
+    def _validate(self, obj: dict[str, Any]) -> dict[str, Any]:
+        """
+        Validate a JSON document against the schema, keeping its structure.
+
+        ``validate_object`` returns a flat mapping of schema field names to
+        values. The index reads each field at its JSON path, so the validated
+        values are written back there, in a copy of the document.
+
+        Args:
+            obj: The document to validate
+
+        Returns:
+            Copy of the document with any type coercions applied
+
+        Raises:
+            ValueError: If validation fails
+        """
+        document = deepcopy(obj)
+        for name, value in super()._validate(obj).items():
+            path = self.index_schema.fields[name].path or name
+            update_at_json_path(document, path, value)
+        return document
 
     @staticmethod
     def _set(client: RedisClientOrPipeline, key: str, obj: dict[str, Any]):
