@@ -527,7 +527,7 @@ def test_async_search_index_reconnects_on_a_second_event_loop():
 
 def test_search_index_sql_query_lazily_creates_client_without_deadlock():
     """First SQLQuery on a lazy SearchIndex must not deadlock on self._lock.
-    
+
     _sql_query acquires self._lock around the executor cache, and
     reading 'self._redis_client' lazily creates the client under that same
     non-reentrant lock, so the client must be resolved before taking it.
@@ -556,7 +556,7 @@ def test_search_index_sql_query_lazily_creates_client_without_deadlock():
         patch(
             "redisvl.index.index.RedisConnectionFactory.get_redis_connection",
             return_value=mock_client,
-        ) as mock_get_connection,
+        ),
     ):
         thread = threading.Thread(target=run_query, daemon=True)
         thread.start()
