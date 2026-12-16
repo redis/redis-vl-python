@@ -10,6 +10,7 @@ from redisvl.extensions.cache.llm.schema import (
     CacheEntry,
     CacheHit,
     SemanticCacheIndexSchema,
+    normalize_vector_index_config,
 )
 from redisvl.extensions.constants import (
     CACHE_VECTOR_FIELD_NAME,
@@ -67,6 +68,7 @@ class SemanticCache(BaseLLMCache):
         overwrite: bool = False,
         create_index: bool = True,
         refresh_ttl_on_hit: bool = True,
+        vector_index_config: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Semantic Cache for Large Language Models.
@@ -110,13 +112,21 @@ class SemanticCache(BaseLLMCache):
                 true.
             refresh_ttl_on_hit (bool): Whether cache hits refresh matched
                 entries' TTL by default. Defaults to True.
+            vector_index_config (Optional[Dict[str, Any]]): Optional vector
+                index configuration overrides for the underlying
+                ``prompt_vector`` field (for example,
+                ``{"algorithm": "hnsw", "m": 16, "ef_construction": 200, "ef_runtime": 10}``).
+                Defaults to ``None`` (which uses ``{"algorithm": "flat"}``).
 
         Raises:
             TypeError: If an invalid vectorizer is provided.
             TypeError: If the TTL value is not an int.
             TypeError: If the threshold is not a real number, or is a bool.
+            TypeError: If ``vector_index_config`` is provided and is not a dict.
             ValueError: If the threshold is not between 0 and 2 (Redis COSINE
                 distance), or is NaN.
+            ValueError: If ``vector_index_config`` specifies an unsupported
+                algorithm or invalid options.
             ValueError: If existing schema does not match new schema and overwrite is False.
             ValueError: If both create_index is False and overwrite is True.
 
@@ -147,9 +157,12 @@ class SemanticCache(BaseLLMCache):
         connection_kwargs = connection_kwargs or {}
         if not create_index and overwrite:
             raise ValueError(CREATE_INDEX_OVERWRITE_CONFLICT)
-        # Refuse a bad threshold before loading the default vectorizer.
+        # Refuse bad threshold or vector index config before loading the default vectorizer.
         validate_distance_threshold(
             distance_threshold, max_distance=MAX_COSINE_DISTANCE
+        )
+        normalized_vector_index_config = normalize_vector_index_config(
+            vector_index_config
         )
 
         # Call parent class with all shared parameters
@@ -208,7 +221,11 @@ class SemanticCache(BaseLLMCache):
 
         # Create semantic cache schema and index
         schema = SemanticCacheIndexSchema.from_params(
-            name, name, self._vectorizer.dims, self._vectorizer.dtype  # type: ignore
+            name,
+            name,
+            self._vectorizer.dims,  # type: ignore[arg-type]
+            self._vectorizer.dtype,
+            vector_index_config=normalized_vector_index_config,
         )
         schema = self._modify_schema(schema, filterable_fields)
 

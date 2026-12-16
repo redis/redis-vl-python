@@ -11,6 +11,7 @@ from redisvl.extensions.constants import (
 )
 from redisvl.redis.utils import array_to_buffer, hashify
 from redisvl.schema import IndexSchema
+from redisvl.schema.fields import FlatVectorFieldAttributes, HNSWVectorFieldAttributes
 from redisvl.utils.utils import current_timestamp, deserialize, serialize
 
 
@@ -110,10 +111,94 @@ class CacheHit(BaseModel):
         return data
 
 
+_ALLOWED_VECTOR_INDEX_KEYS: dict[str, frozenset[str]] = {
+    "flat": frozenset({"algorithm", "initial_cap", "block_size", "index_missing"}),
+    "hnsw": frozenset(
+        {
+            "algorithm",
+            "initial_cap",
+            "m",
+            "ef_construction",
+            "ef_runtime",
+            "epsilon",
+            "rerank",
+            "index_missing",
+        }
+    ),
+}
+_VECTORIZER_CONTROLLED_KEYS = frozenset({"dims", "datatype"})
+
+
+def normalize_vector_index_config(
+    vector_index_config: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Validate and normalize ``vector_index_config`` for ``SemanticCache``."""
+    if vector_index_config is None:
+        return {"algorithm": "flat"}
+    if not isinstance(vector_index_config, dict):
+        raise TypeError("vector_index_config must be a dictionary.")
+
+    config = dict(vector_index_config)
+
+    controlled = _VECTORIZER_CONTROLLED_KEYS.intersection(config)
+    if controlled:
+        keys = ", ".join(sorted(controlled))
+        raise ValueError(
+            f"vector_index_config cannot override vectorizer-derived field(s): {keys}"
+        )
+
+    if "distance_metric" in config:
+        metric = config.pop("distance_metric")
+        if not isinstance(metric, str) or metric.lower() != "cosine":
+            raise ValueError("SemanticCache only supports 'cosine' distance_metric.")
+
+    algorithm = config.get("algorithm", "flat")
+    if not isinstance(algorithm, str):
+        raise ValueError("vector_index_config['algorithm'] must be 'flat' or 'hnsw'.")
+    algorithm_lower = algorithm.lower()
+    if algorithm_lower not in _ALLOWED_VECTOR_INDEX_KEYS:
+        raise ValueError(
+            f"Unsupported vector index algorithm {algorithm!r}. "
+            "Supported algorithms are 'flat' and 'hnsw'."
+        )
+
+    unknown = set(config) - _ALLOWED_VECTOR_INDEX_KEYS[algorithm_lower]
+    if unknown:
+        keys = ", ".join(sorted(unknown))
+        raise ValueError(
+            f"Unsupported vector_index_config key(s) for algorithm {algorithm_lower!r}: {keys}"
+        )
+
+    config["algorithm"] = algorithm_lower
+    attr_cls = (
+        HNSWVectorFieldAttributes
+        if algorithm_lower == "hnsw"
+        else FlatVectorFieldAttributes
+    )
+    attr_cls(dims=1, **config)
+    return config
+
+
 class SemanticCacheIndexSchema(IndexSchema):
 
     @classmethod
-    def from_params(cls, name: str, prefix: str, vector_dims: int, dtype: str):
+    def from_params(
+        cls,
+        name: str,
+        prefix: str,
+        vector_dims: int,
+        dtype: str,
+        vector_index_config: dict[str, Any] | None = None,
+    ):
+        normalized_config = normalize_vector_index_config(vector_index_config)
+        attrs: dict[str, Any] = {
+            "dims": vector_dims,
+            "datatype": dtype,
+            "distance_metric": "cosine",
+            # SemanticCache.check() filters an exact KNN by threshold by
+            # default; callers can opt into HNSW via vector_index_config.
+            **normalized_config,
+        }
         return cls(
             index={"name": name, "prefix": prefix},  # type: ignore
             fields=[  # type: ignore
@@ -124,14 +209,7 @@ class SemanticCacheIndexSchema(IndexSchema):
                 {
                     "name": CACHE_VECTOR_FIELD_NAME,
                     "type": "vector",
-                    "attrs": {
-                        "dims": vector_dims,
-                        "datatype": dtype,
-                        "distance_metric": "cosine",
-                        # SemanticCache.check() filters an exact KNN by
-                        # threshold; HNSW would make its hits approximate.
-                        "algorithm": "flat",
-                    },
+                    "attrs": attrs,
                 },
             ],
         )
