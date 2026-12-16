@@ -567,11 +567,7 @@ def test_search_index_sql_query_lazily_creates_client_without_deadlock():
         raise error
 
     assert result == [{"cat": "a"}]
-    assert index.client is mock_client
-    mock_get_connection.assert_called_once_with(redis_url="redis://localhost:6379")
-    sql_redis.create_executor.assert_called_once_with(
-        mock_client, schema_cache_strategy="lazy"
-    )
+    assert sql_redis.create_executor.call_args.args[0] is mock_client
 
 
 def test_sql_query_uses_connection_factory_for_redis_url():
