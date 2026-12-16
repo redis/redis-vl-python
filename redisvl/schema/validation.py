@@ -253,6 +253,21 @@ def extract_from_json_path(obj: dict[str, Any], path: str) -> Any:
     return None
 
 
+def update_at_json_path(obj: dict[str, Any], path: str, value: Any) -> None:
+    """
+    Replace, in place, the value that ``extract_from_json_path`` returns.
+
+    Args:
+        obj: The object to update
+        path: JSONPath expression (e.g., $.field.subfield, $.[*].name)
+        value: The new value for the first match. Other matches are unchanged,
+            and nothing is written if the path matches nothing.
+    """
+    matches = _compile_json_path(path).find(obj)
+    if matches:
+        matches[0].full_path.update(obj, value)
+
+
 def validate_object(schema: IndexSchema, obj: dict[str, Any]) -> dict[str, Any]:
     """
     Validate an object against a schema.

@@ -163,6 +163,8 @@ index = SearchIndex.from_dict(schema, redis_url="redis://localhost:6379", valida
 
 When validation is enabled, each object is checked against the schema during `load()`. If validation fails, a `SchemaValidationError` is raised with details about which field failed and why.
 
+With JSON storage, the whole document is saved, including nested structure and fields that aren't in the schema. Values converted during validation, such as the string `"5"` in a numeric field, are saved in their converted form at the field's path. If a path matches several values, only the first is checked and converted.
+
 Validation adds overhead, so it's typically enabled during development and testing, then disabled in production once you're confident in your data pipeline.
 
 ## Schema Evolution
