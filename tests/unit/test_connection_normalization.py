@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -522,6 +523,51 @@ def test_async_search_index_reconnects_on_a_second_event_loop():
     assert (
         sql_redis.create_async_executor.await_count == 2
     ), "each loop should create exactly one SQL executor"
+
+
+def test_search_index_sql_query_lazily_creates_client_without_deadlock():
+    """First SQLQuery on a lazy SearchIndex must not deadlock on self._lock.
+
+    _sql_query acquires self._lock around the executor cache, and
+    reading 'self._redis_client' lazily creates the client under that same
+    non-reentrant lock, so the client must be resolved before taking it.
+    """
+    index = SearchIndex(
+        IndexSchema.from_dict(_schema_dict("sync-index")),
+        redis_url="redis://localhost:6379",
+    )
+    mock_client = MagicMock()
+    executor = MagicMock()
+    executor.execute.return_value = SimpleNamespace(rows=[{"cat": "a"}])
+    sql_redis = SimpleNamespace(create_executor=MagicMock(return_value=executor))
+
+    result = None
+    error: BaseException | None = None
+
+    def run_query() -> None:
+        nonlocal result, error
+        try:
+            result = index.query(SQLQuery("SELECT cat FROM sync-index"))
+        except BaseException as exc:  # pragma: no cover - re-raised below
+            error = exc
+
+    with (
+        patch.dict("sys.modules", {"sql_redis": sql_redis}),
+        patch(
+            "redisvl.index.index.RedisConnectionFactory.get_redis_connection",
+            return_value=mock_client,
+        ),
+    ):
+        thread = threading.Thread(target=run_query, daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+
+    assert not thread.is_alive(), "SearchIndex.query(SQLQuery(...)) deadlocked"
+    if error is not None:
+        raise error
+
+    assert result == [{"cat": "a"}]
+    assert sql_redis.create_executor.call_args.args[0] is mock_client
 
 
 def test_sql_query_uses_connection_factory_for_redis_url():
