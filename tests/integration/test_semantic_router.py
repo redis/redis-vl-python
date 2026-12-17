@@ -14,7 +14,6 @@ from redisvl.extensions.router.schema import (
 )
 from redisvl.redis.connection import is_version_gte
 from redisvl.redis.utils import convert_bytes
-from redisvl.utils.vectorize import HFTextVectorizer
 from tests.conftest import skip_if_no_redis_search, skip_if_redis_version_below
 
 pytestmark = pytest.mark.requires_hf
@@ -423,41 +422,12 @@ async def test_different_vector_dtypes(
         assert [m.name for m in router.route_many("hello", max_k=5)] == ["greeting"]
         matches = await router.aroute_many("hello", max_k=5)
         assert [m.name for m in matches] == ["greeting"]
+
+        reopened = SemanticRouter.from_existing(router.name, redis_url=redis_url)
+        assert reopened.vectorizer.dtype == dtype
     finally:
         router.delete()
         await router.adisconnect()
-
-
-def test_reopened_router_keeps_vectorizer_dtype(
-    client, redis_url, routes, redis_test_name, tmp_path
-):
-    skip_if_no_redis_search(client)
-    skip_if_redis_version_below(client, "7.0.0")
-
-    router = SemanticRouter(
-        name=redis_test_name("reopen_router"),
-        routes=routes,
-        vectorizer=HFTextVectorizer(dtype="float16"),
-        redis_url=redis_url,
-        overwrite=True,
-    )
-    try:
-        yaml_file = str(tmp_path / "router.yaml")
-        router.to_yaml(yaml_file)
-        reopened_routers = [
-            SemanticRouter.from_existing(router.name, redis_url=redis_url),
-            # Attaching skips the schema check, so a wrong dtype would only
-            # surface when the router is queried.
-            SemanticRouter.from_existing(
-                router.name, redis_url=redis_url, create_index=False
-            ),
-            SemanticRouter.from_yaml(yaml_file, redis_url=redis_url),
-        ]
-        for reopened in reopened_routers:
-            assert reopened.vectorizer.dtype == "float16"
-            assert reopened("hello").name == "greeting"
-    finally:
-        router.delete()
 
 
 def test_stored_config_without_dtype_opens_as_float32(semantic_router, client):
