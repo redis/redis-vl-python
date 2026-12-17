@@ -809,6 +809,19 @@ def test_from_existing_after_deleting_every_reference_of_a_route(
             router.delete()
 
 
+def test_add_route_references_to_a_missing_route_writes_nothing(semantic_router):
+    skip_if_redis_version_below(semantic_router._index.client, "7.0.0")
+
+    with pytest.raises(ValueError, match="not found"):
+        semantic_router.add_route_references(
+            route_name="refunds", references=["give me my money back"]
+        )
+
+    # A reference left in the index would count towards a "refunds" route
+    # added later, without being in that route's config.
+    assert semantic_router.get_route_references(route_name="refunds") == []
+
+
 def test_get_route_references(semantic_router):
     # Get references for a specific route
     refs = semantic_router.get_route_references(route_name="greeting")

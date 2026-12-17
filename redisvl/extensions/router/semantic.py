@@ -1179,7 +1179,14 @@ class SemanticRouter(BaseModel):
 
         Returns:
             List[str]: The list of added references keys.
+
+        Raises:
+            ValueError: If the router has no route named ``route_name``. Nothing
+                is embedded or written to Redis.
         """
+        route = self.get(route_name)
+        if not route:
+            raise ValueError(f"Route {route_name} not found in the SemanticRouter")
 
         if isinstance(references, str):
             references = [references]
@@ -1206,9 +1213,6 @@ class SemanticRouter(BaseModel):
 
         keys = self._index.load(route_references, keys=keys)
 
-        route = self.get(route_name)
-        if not route:
-            raise ValueError(f"Route {route_name} not found in the SemanticRouter")
         route.references.extend(references)
         self._update_router_state()
         return keys
