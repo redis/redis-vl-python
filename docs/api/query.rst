@@ -78,17 +78,15 @@ VectorRangeQuery
 .. note::
    **Runtime Parameters for Range Queries**
 
-   VectorRangeQuery supports runtime parameters for controlling range search behavior:
-
-   **HNSW & SVS-VAMANA Parameters:**
+   VectorRangeQuery supports one runtime parameter for controlling range search behavior,
+   on HNSW and SVS-VAMANA fields:
 
    - ``epsilon``: Range search approximation factor (default: 0.01)
 
-   **SVS-VAMANA Parameters:**
-
-   - ``search_window_size``: Size of search window
-   - ``use_search_history``: Whether to use search buffer (OFF/ON/AUTO)
-   - ``search_buffer_capacity``: Tuning parameter for 2-level compression
+   Redis accepts the SVS-VAMANA parameters ``search_window_size``, ``use_search_history``
+   and ``search_buffer_capacity`` only in KNN queries, so a range query that sets any of
+   them raises :class:`~redisvl.exceptions.QueryValidationError`. Use them with
+   :class:`VectorQuery`.
 
    Example:
 
@@ -100,9 +98,7 @@ VectorRangeQuery
           vector=[0.1, 0.2, 0.3],
           vector_field_name="embedding",
           distance_threshold=0.3,
-          epsilon=0.05,              # Approximation factor
-          search_window_size=20,     # SVS-VAMANA only
-          use_search_history='AUTO'  # SVS-VAMANA only
+          epsilon=0.05,  # Approximation factor
       )
 
 AggregateHybridQuery
