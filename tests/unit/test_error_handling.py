@@ -285,8 +285,8 @@ class TestClusterCompatibilityValidation:
         mock_cluster_client.delete.assert_called_once()
 
     @patch("redisvl.redis.connection.RedisConnectionFactory.validate_sync_redis")
-    def test_drop_documents_cluster_validation_failure(self, mock_validate):
-        """Test that documents with different hash tags fail in cluster."""
+    def test_drop_documents_cluster_cross_slot_allowed(self, mock_validate):
+        """Test that documents with different hash tags succeed in cluster."""
         from redisvl.index import SearchIndex
         from redisvl.schema import IndexSchema
 
@@ -298,17 +298,18 @@ class TestClusterCompatibilityValidation:
         schema.index.storage_type = StorageType.HASH
 
         mock_cluster_client = Mock(spec=RedisCluster)
+        mock_cluster_client.delete.return_value = 2
 
         index = SearchIndex(schema=schema, redis_client=mock_cluster_client)
 
-        # These IDs will create keys with different hash tags
+        # These IDs resolve to keys with different hash tags (different slots)
         ids = ["{user123}:doc1", "{user456}:doc2"]
 
-        with pytest.raises(ValueError) as exc_info:
-            index.drop_documents(ids)
-
-        error_msg = str(exc_info.value)
-        assert "All keys must share a hash tag when using Redis Cluster" in error_msg
+        result = index.drop_documents(ids)
+        assert result == 2
+        mock_cluster_client.delete.assert_called_once_with(
+            "test:{user123}:doc1", "test:{user456}:doc2"
+        )
 
     @patch("redisvl.redis.connection.RedisConnectionFactory.validate_sync_redis")
     def test_drop_documents_non_cluster_no_validation(self, mock_validate):
@@ -397,8 +398,8 @@ class TestAsyncErrorHandling:
 
     @patch("redisvl.redis.connection.RedisConnectionFactory.validate_async_redis")
     @pytest.mark.asyncio
-    async def test_async_drop_documents_cluster_validation(self, mock_validate):
-        """Test async drop_documents cluster validation."""
+    async def test_async_drop_documents_cluster_cross_slot_allowed(self, mock_validate):
+        """Test async drop_documents accepts cross-slot keys on cluster."""
         from unittest.mock import AsyncMock
 
         from redisvl.index import AsyncSearchIndex
@@ -411,7 +412,7 @@ class TestAsyncErrorHandling:
         schema.index.key_separator = ":"
         schema.index.storage_type = StorageType.HASH
 
-        # Create a mock that properly inherits from RedisCluster for isinstance check
+        # Create a mock that properly inherits from AsyncRedisCluster for isinstance check
         mock_cluster_client = Mock()
         mock_cluster_client.__class__ = AsyncRedisCluster
         mock_cluster_client.initialize = AsyncMock()
@@ -419,14 +420,14 @@ class TestAsyncErrorHandling:
 
         index = AsyncSearchIndex(schema=schema, redis_client=mock_cluster_client)
 
-        # These IDs will create keys with different hash tags
+        # These IDs resolve to keys with different hash tags (different slots)
         ids = ["{user123}:doc1", "{user456}:doc2"]
 
-        with pytest.raises(ValueError) as exc_info:
-            await index.drop_documents(ids)
-
-        error_msg = str(exc_info.value)
-        assert "All keys must share a hash tag when using Redis Cluster" in error_msg
+        result = await index.drop_documents(ids)
+        assert result == 2
+        mock_cluster_client.delete.assert_called_once_with(
+            "test:{user123}:doc1", "test:{user456}:doc2"
+        )
 
 
 class TestClusterOperationsErrorHandling:

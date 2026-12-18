@@ -33,7 +33,6 @@ from redisvl.query.hybrid import HybridQuery
 from redisvl.query.query import VectorQuery, VectorRangeQuery
 from redisvl.query.sql import SQLQuery
 from redisvl.redis.utils import (
-    _keys_share_hash_tag,
     async_cluster_create_index,
     async_cluster_search,
     cluster_create_index,
@@ -1570,22 +1569,12 @@ class SearchIndex(BaseSearchIndex):
         This method converts document IDs to Redis keys automatically by applying
         the index's key prefix and separator configuration.
 
-        NOTE: Cluster users will need to incorporate hash tags into their
-        document IDs and only call this method with documents from a single hash
-        tag at a time.
-
         Args:
             ids (Union[str, List[str]]): The document ID or IDs to remove from the index.
-            batch_size (int): Number of documents to delete per round-trip
-                (standalone Redis only; cluster deletes in a single call after
-                the shared-hash-tag check).
+            batch_size (int): Number of documents to delete per round-trip.
 
         Returns:
             int: Count of documents deleted from Redis.
-
-        Raises:
-            ValueError: On Redis Cluster, if the resolved keys do not all share
-                a hash tag (a cross-slot ``DELETE`` is not permitted).
         """
         if not isinstance(ids, list):
             key = self.key(ids)
@@ -1596,16 +1585,7 @@ class SearchIndex(BaseSearchIndex):
 
         keys = [self.key(id) for id in ids]
 
-        # On cluster, a multi-key DELETE must stay within one hash slot, so
-        # require the keys to share a hash tag and delete them in a single call.
-        if isinstance(self._redis_client, RedisCluster):
-            if not _keys_share_hash_tag(keys):
-                raise ValueError(
-                    "All keys must share a hash tag when using Redis Cluster."
-                )
-            return self._redis_client.delete(*keys)  # type: ignore
-
-        # Standalone: delete in chunks to bound the size of any single command.
+        # Delete in chunks to bound the size of any single command.
         total = 0
         for i in range(0, len(keys), batch_size):
             batch = keys[i : i + batch_size]
@@ -3056,22 +3036,12 @@ class AsyncSearchIndex(BaseSearchIndex):
         This method converts document IDs to Redis keys automatically by applying
         the index's key prefix and separator configuration.
 
-        NOTE: Cluster users will need to incorporate hash tags into their
-        document IDs and only call this method with documents from a single hash
-        tag at a time.
-
         Args:
             ids (Union[str, List[str]]): The document ID or IDs to remove from the index.
-            batch_size (int): Number of documents to delete per round-trip
-                (standalone Redis only; cluster deletes in a single call after
-                the shared-hash-tag check).
+            batch_size (int): Number of documents to delete per round-trip.
 
         Returns:
             int: Count of documents deleted from Redis.
-
-        Raises:
-            ValueError: On Redis Cluster, if the resolved keys do not all share
-                a hash tag (a cross-slot ``DELETE`` is not permitted).
         """
         client = await self._get_client()
 
@@ -3084,16 +3054,7 @@ class AsyncSearchIndex(BaseSearchIndex):
 
         keys = [self.key(id) for id in ids]
 
-        # On cluster, a multi-key DELETE must stay within one hash slot, so
-        # require the keys to share a hash tag and delete them in a single call.
-        if isinstance(client, AsyncRedisCluster):
-            if not _keys_share_hash_tag(keys):
-                raise ValueError(
-                    "All keys must share a hash tag when using Redis Cluster."
-                )
-            return await client.delete(*keys)
-
-        # Standalone: delete in chunks to bound the size of any single command.
+        # Delete in chunks to bound the size of any single command.
         total = 0
         for i in range(0, len(keys), batch_size):
             batch = keys[i : i + batch_size]
