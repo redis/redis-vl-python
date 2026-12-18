@@ -4,7 +4,7 @@ from warnings import warn
 from pydantic import ValidationError
 from redis import Redis
 
-from redisvl.extensions._namespace import matches_existing_schema
+from redisvl.extensions._namespace import check_existing_index
 from redisvl.extensions.cache.llm import _telemetry
 from redisvl.extensions.cache.llm.base import BaseLLMCache
 from redisvl.extensions.cache.llm.schema import (
@@ -228,16 +228,7 @@ class SemanticCache(BaseLLMCache):
 
         if create_index:
             if not self.overwrite and self._index.exists():
-                existing_index = SearchIndex.from_existing(
-                    name, redis_client=self._index._redis_client
-                )
-                if not matches_existing_schema(
-                    existing_index.schema, self._index.schema
-                ):
-                    raise ValueError(
-                        f"Existing index {name} schema does not match the user provided schema for the semantic cache. "
-                        "If you wish to overwrite the index schema, set overwrite=True during initialization."
-                    )
+                check_existing_index(self._index, "semantic cache")
 
             # Create the search index in Redis
             self._index.create(overwrite=self.overwrite, drop=False)

@@ -9,15 +9,13 @@ the separator scopes the index to the instance's own keys. Key names are
 unchanged.
 """
 
-from typing import TYPE_CHECKING
+from redis.exceptions import RedisError
 
 from redisvl.exceptions import RedisSearchError
+from redisvl.index import SearchIndex
 from redisvl.redis.connection import normalize_index_definition
 from redisvl.schema import IndexSchema
 from redisvl.utils.log import get_logger
-
-if TYPE_CHECKING:
-    from redisvl.index import SearchIndex
 
 logger = get_logger(__name__)
 
@@ -43,7 +41,7 @@ def matches_existing_schema(existing: IndexSchema, expected: IndexSchema) -> boo
 
     An index created before the prefix gained its separator differs from
     ``expected`` only in that prefix. It still serves this instance, so it
-    counts as a match, and a warning explains how to rebuild it.
+    counts as a match; :func:`warn_if_legacy_index` decides whether to warn.
     """
     existing_dict = existing.to_dict()
     expected_dict = expected.to_dict()
@@ -53,36 +51,69 @@ def matches_existing_schema(existing: IndexSchema, expected: IndexSchema) -> boo
     if existing.index.prefix != _legacy_prefix(expected):
         return False
     existing_dict["index"]["prefix"] = expected.index.prefix
-    if existing_dict != expected_dict:
-        return False
-
-    warn_legacy_prefix(expected)
-    return True
+    return existing_dict == expected_dict
 
 
-def warn_if_legacy_index(index: "SearchIndex") -> None:
-    """Warn when the live index of ``index`` uses the prefix without a separator.
+def check_existing_index(index: SearchIndex, kind: str) -> None:
+    """Check the live index of an extension against the schema it would create.
 
-    Only the prefix is read, so a live index that differs in other ways, or one
-    whose metadata this credential may not read, never fails the caller.
+    Raises:
+        ValueError: If the live index differs in anything but a legacy prefix.
+            ``kind`` names the extension in the message, such as
+            ``"semantic cache"``.
     """
+    existing = SearchIndex.from_existing(index.name, redis_client=index._redis_client)
+    if not matches_existing_schema(existing.schema, index.schema):
+        raise ValueError(
+            f"Existing index {index.name} schema does not match the user provided "
+            f"schema for the {kind}. If you wish to overwrite the index schema, "
+            "set overwrite=True during initialization."
+        )
+    warn_if_legacy_index(index, existing.schema.index.prefix)
+
+
+def warn_if_legacy_index(
+    index: SearchIndex, live_prefix: str | list[str] | None = None
+) -> None:
+    """Warn when a legacy index of ``index`` is likely to overlap another one.
+
+    A legacy index, over the prefix without its separator, only reaches data it
+    does not own when other keys start with that prefix. The likely source is
+    another index whose name starts with it, such as ``cache_10`` next to
+    ``cache_1``, so the warning is limited to that case. Keys of other
+    applications under the same prefix are not detected.
+
+    Only the prefix and the list of index names are read, and a failure to read
+    either skips the warning rather than failing the caller.
+
+    Args:
+        index: The extension's index, whose schema holds the expected prefix.
+        live_prefix: The live index's prefix, when the caller has already read
+            it. Read from ``FT.INFO`` when omitted.
+    """
+    legacy_prefix = _legacy_prefix(index.schema)
     try:
-        prefixes = normalize_index_definition(index.info())["prefixes"]
-    except RedisSearchError as e:
-        logger.debug(f"Could not read the prefix of index {index.name!r}: {e}")
+        if live_prefix is None:
+            live_prefix = normalize_index_definition(index.info())["prefixes"]
+        prefixes = [live_prefix] if isinstance(live_prefix, str) else live_prefix
+        if list(prefixes) != [legacy_prefix]:
+            return
+        overlapping = sorted(
+            name
+            for name in index.listall()
+            if name != index.name and name.startswith(legacy_prefix)
+        )
+    except (RedisSearchError, RedisError) as e:
+        logger.debug(f"Could not check index {index.name!r} for overlaps: {e}")
         return
-    if list(prefixes) == [_legacy_prefix(index.schema)]:
-        warn_legacy_prefix(index.schema)
-
-
-def warn_legacy_prefix(schema: IndexSchema) -> None:
-    """Warn that the live index for ``schema`` predates the separator."""
-    legacy_prefix = _legacy_prefix(schema)
+    if not overlapping:
+        return
     logger.warning(
-        f"Index {schema.index.name!r} was created over the prefix "
-        f"{legacy_prefix!r}, which also covers the keys of any other instance "
-        f"whose name or prefix starts with {legacy_prefix!r}. New indexes use "
-        f"{schema.index.prefix!r}. To rebuild this one without losing data, "
-        "drop it while keeping its documents and construct this object again; "
-        "see 'Instance names and key prefixes' in the extensions documentation."
+        f"Index {index.name!r} was created over the prefix {legacy_prefix!r}, "
+        f"so it also covers the keys of {overlapping!r}: this instance can read, "
+        f"expire and delete their data. New indexes use "
+        f"{index.schema.index.prefix!r}. To rebuild this one without losing "
+        "data, drop it while keeping its documents and construct this object "
+        "again; see 'Instance names and key prefixes' in the extensions "
+        "documentation."
     )

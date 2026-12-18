@@ -43,9 +43,11 @@ Route names follow the same rule inside one router. A route's references are sto
 
 ### Indexes created by earlier releases
 
-Up to RedisVL 0.35.0, the extensions created their indexes over the bare name (`support` rather than `support:`). Such an index also covers the keys of every instance whose name starts with the same characters, so `SemanticCache` hits, message history reads and router matches could include another instance's entries, and `clear()` or `delete()` could remove them. The keys themselves have not changed.
+Up to RedisVL 0.35.0, the extensions created their indexes over the bare name (`support` rather than `support:`). Such an index also covers the keys of every instance whose name starts with the same characters, so with instances named `cache_1` and `cache_10`, `SemanticCache` hits, message history reads and router matches of the first could include the second's entries, and `clear()` or `delete()` on the first could remove them. The keys themselves have not changed.
 
-An existing index keeps working. When RedisVL manages the index (the default, `create_index=True`), the extension accepts it rather than treating the prefix as a schema mismatch, and logs a warning that names the index. With `create_index=False` nothing reads the live index, so no warning appears; check the provisioned prefix as the last paragraph of this section describes. It keeps the old, wider coverage until you rebuild it. Rebuilding changes only the index definition, so no data is lost: drop the index while keeping its documents, then construct the extension again, and Redis indexes the existing keys under the new prefix in the background.
+No migration is required. An existing index keeps working as it did, and if no other keys start with its bare prefix (another instance's name, or a history's explicit `prefix`), its wider coverage reaches nothing and there is nothing to gain from rebuilding it. When RedisVL manages the index (the default, `create_index=True`), the extension logs a warning only when it finds another index whose name starts with the bare prefix, and the warning names those indexes. It compares index names only, so it cannot see a history whose explicit `prefix` overlaps, or other application keys that start with the same characters, and with `create_index=False` it does not read the live index at all.
+
+To scope an index to its own keys, rebuild it. Rebuilding changes only the index definition, so no data is lost: drop the index while keeping its documents, then construct the extension again, and Redis indexes the existing keys under the new prefix in the background.
 
 ```python
 from redisvl.index import SearchIndex
@@ -54,9 +56,9 @@ SearchIndex.from_existing("support", redis_url="redis://localhost:6379").delete(
 # Constructing the extension again creates the index over "support:".
 ```
 
-`SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` do the same when constructed with `overwrite=True`, which rebuilds the index without deleting documents. For `SemanticRouter`, `overwrite=True` also writes the references of the routes you pass, so construct it with its full set of routes. Search results are incomplete until the background indexing finishes.
+`SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` do the same when constructed with `overwrite=True`, which rebuilds the index without deleting documents. For `SemanticRouter`, `overwrite=True` also writes the references of the routes you pass, so construct it with its full set of routes. Dropping and creating an index needs a credential allowed to run `FT.DROPINDEX` and `FT.CREATE`. Search results are incomplete until the background indexing finishes, which for a router can mean missed or wrong routes, so rebuild a router or a semantic message history when it is quiet.
 
-The change only works forwards. Earlier releases reject an index over `<name>:` as a schema mismatch (`SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` raise `ValueError`; `MessageHistory` attaches), so upgrade every process that shares a Redis database before any of them creates or rebuilds an index. To go back to an earlier release after that, construct with `overwrite=True` on that release, which rebuilds the index over the bare name without deleting documents.
+Rebuilt indexes only work forwards. Earlier releases reject an index over `<name>:` as a schema mismatch (`SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` raise `ValueError`; `MessageHistory` attaches), so upgrade every process that shares a Redis database before any of them creates or rebuilds an index. To go back to an earlier release after that, construct with `overwrite=True` on that release, which rebuilds the index over the bare name without deleting documents.
 
 An index you provision yourself for `create_index=False` should use the prefix `<name>:` as well. A credential whose key patterns are `~<name>:*` can query an index over `<name>:` but, as measured on Redis 8.4, is refused on an index over the bare `<name>`; see [Key permissions](../user_guide/installation.md#key-permissions).
 

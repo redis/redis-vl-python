@@ -11,7 +11,7 @@ from redis.commands.search.aggregation import AggregateRequest, AggregateResult,
 from redis.exceptions import NoPermissionError, ReadOnlyError, ResponseError
 
 from redisvl.exceptions import PartialDeletionError
-from redisvl.extensions._namespace import matches_existing_schema
+from redisvl.extensions._namespace import check_existing_index
 from redisvl.extensions.constants import (
     CREATE_INDEX_OVERWRITE_CONFLICT,
     EXTERNAL_INDEX_DROP_CONFLICT,
@@ -305,14 +305,7 @@ class SemanticRouter(BaseModel):
         # Check for existing router index
         existed = self._index.exists()
         if not overwrite and existed:
-            existing_index = SearchIndex.from_existing(
-                self.name, redis_client=self._index._redis_client
-            )
-            if not matches_existing_schema(existing_index.schema, self._index.schema):
-                raise ValueError(
-                    f"Existing index {self.name} schema does not match the user provided schema for the semantic router. "
-                    "If you wish to overwrite the index schema, set overwrite=True during initialization."
-                )
+            check_existing_index(self._index, "semantic router")
         self._index.create(overwrite=overwrite, drop=False)
 
         if not existed or overwrite:

@@ -72,8 +72,15 @@ def test_instance_whose_name_shares_a_start_is_isolated(make, client, redis_test
         sibling.delete()
 
 
+def make_sibling_index(client, name):
+    """An index whose name starts with ``name``, like a ``cache_10`` next to ``cache_1``."""
+    client.execute_command(
+        "FT.CREATE", name, "ON", "HASH", "PREFIX", "1", f"{name}:", "SCHEMA", "t", "TAG"
+    )  # fmt: skip
+
+
 @pytest.mark.parametrize("make", EXTENSIONS.values(), ids=EXTENSIONS.keys())
-def test_index_with_legacy_prefix_is_accepted_with_warning(
+def test_index_with_legacy_prefix_is_accepted_and_warns_only_on_overlap(
     make, client, redis_test_name, caplog
 ):
     skip_if_no_redis_search(client)
@@ -89,9 +96,14 @@ def test_index_with_legacy_prefix_is_accepted_with_warning(
     try:
         with caplog.at_level(logging.WARNING):
             make(name, client)
+        assert "created over the prefix" not in caplog.text
 
-        assert f"created over the prefix {name!r}" in caplog.text
+        make_sibling_index(client, f"{name}10")
+        with caplog.at_level(logging.WARNING):
+            make(name, client)
+        assert f"covers the keys of {[f'{name}10']!r}" in caplog.text
     finally:
+        client.execute_command("FT.DROPINDEX", f"{name}10")
         extension.delete()
 
 
@@ -106,10 +118,12 @@ def test_history_warns_on_a_legacy_index_it_cannot_parse(
         "FT.CREATE", name, "ON", "HASH", "PREFIX", "1", name, "SCHEMA",
         "role", "TAG", "content", "TEXT", "shape", "GEOSHAPE",
     )  # fmt: skip
+    make_sibling_index(client, f"{name}10")
     try:
         with caplog.at_level(logging.WARNING):
             MessageHistory(name=name, redis_client=client)
 
         assert f"created over the prefix {name!r}" in caplog.text
     finally:
+        client.execute_command("FT.DROPINDEX", f"{name}10")
         client.execute_command("FT.DROPINDEX", name)
