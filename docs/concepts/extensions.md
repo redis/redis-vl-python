@@ -33,6 +33,31 @@ Stored data only matches queries embedded with the model that wrote it. If you r
 
 This migration assumes RedisVL manages the index. With `create_index=False`, `delete()` raises, and `SemanticCache.clear()` deletes every key under the cache name's prefix: if that name is an alias onto an index with a different prefix, clearing leaves the old vectors in the index and can remove unrelated keys. Coordinate a model change with whoever provisions the index instead; [What an attach-only instance may still do](../user_guide/installation.md#what-an-attach-only-instance-may-still-do) explains how each `clear()` chooses its keys.
 
+## Instance names and key prefixes
+
+Each extension instance keeps its data under its name. Its keys are `<name>:<id>`, and the search index it creates covers the prefix `<name>:`, so an instance named `support` never reads, expires or deletes the data of one named `support_v2`. A `MessageHistory` or `SemanticMessageHistory` given an explicit `prefix` uses `<prefix>:` in the same way.
+
+The separator is what keeps two names apart, so a name that contains it can still nest under another. The index of an instance named `support` covers the keys of one named `support:billing`, and clearing or deleting the first removes the data of the second. Give instances that share a database names in which neither is the other followed by `:`.
+
+Route names follow the same rule inside one router. A route's references are stored as `<router>:<route>:<hash>`, and `get_route_references(route_name=...)` and `delete_route_references(route_name=...)` select exactly the named route, so a route named `billing` and one named `billing:refunds` are kept apart.
+
+### Indexes created by earlier releases
+
+Up to RedisVL 0.35, the extensions created their indexes over the bare name (`support` rather than `support:`). Such an index also covers the keys of every instance whose name starts with the same characters, so `SemanticCache` hits, message history reads and router matches could include another instance's entries, and `clear()` or `delete()` could remove them. The keys themselves have not changed.
+
+An existing index keeps working: the extension accepts it instead of reporting a schema mismatch, and logs a warning that names the index. It keeps the old, wider coverage until you rebuild it. Rebuilding changes only the index definition, so no data is lost: drop the index while keeping its documents, then construct the extension again, and Redis indexes the existing keys under the new prefix in the background.
+
+```python
+from redisvl.index import SearchIndex
+
+SearchIndex.from_existing("support", redis_url="redis://localhost:6379").delete(drop=False)
+# Constructing the extension again creates the index over "support:".
+```
+
+`SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` do the same when constructed with `overwrite=True`, which rebuilds the index without deleting documents. For `SemanticRouter`, `overwrite=True` also writes the references of the routes you pass, so construct it with its full set of routes. Search results are incomplete until the background indexing finishes.
+
+An index you provision yourself for `create_index=False` should use the prefix `<name>:` as well. A credential whose key patterns are `~<name>:*` can query an index over `<name>:` but, as measured on Redis 8.4, is refused on an index over the bare `<name>`; see [Key permissions](../user_guide/installation.md#key-permissions).
+
 ## Semantic Cache
 
 LLM API calls are expensive and slow. If users ask similar questions, you're paying to generate similar answers repeatedly. Semantic caching solves this by storing responses and returning cached answers when similar prompts are seen again.

@@ -2,6 +2,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from redisvl.extensions._namespace import extension_prefix
 from redisvl.extensions.constants import (
     CACHE_VECTOR_FIELD_NAME,
     INSERTED_AT_FIELD_NAME,
@@ -115,7 +116,7 @@ class SemanticCacheIndexSchema(IndexSchema):
     @classmethod
     def from_params(cls, name: str, prefix: str, vector_dims: int, dtype: str):
         return cls(
-            index={"name": name, "prefix": prefix},  # type: ignore
+            index={"name": name, "prefix": extension_prefix(prefix)},  # type: ignore
             fields=[  # type: ignore
                 {"name": PROMPT_FIELD_NAME, "type": "text"},
                 {"name": RESPONSE_FIELD_NAME, "type": "text"},

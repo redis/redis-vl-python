@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from redisvl.extensions._namespace import extension_prefix
 from redisvl.extensions.constants import (
     CONTENT_FIELD_NAME,
     ID_FIELD_NAME,
@@ -96,7 +97,7 @@ class MessageHistorySchema(IndexSchema):
     def from_params(cls, name: str, prefix: str):
 
         return cls(
-            index={"name": name, "prefix": prefix},  # type: ignore
+            index={"name": name, "prefix": extension_prefix(prefix)},  # type: ignore
             fields=[  # type: ignore
                 {"name": ROLE_FIELD_NAME, "type": "tag"},
                 {"name": CONTENT_FIELD_NAME, "type": "text"},
@@ -114,7 +115,7 @@ class SemanticMessageHistorySchema(IndexSchema):
     def from_params(cls, name: str, prefix: str, vectorizer_dims: int, dtype: str):
 
         return cls(
-            index={"name": name, "prefix": prefix},  # type: ignore
+            index={"name": name, "prefix": extension_prefix(prefix)},  # type: ignore
             fields=[  # type: ignore
                 {"name": ROLE_FIELD_NAME, "type": "tag"},
                 {"name": CONTENT_FIELD_NAME, "type": "text"},

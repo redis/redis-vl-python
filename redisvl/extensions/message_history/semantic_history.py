@@ -3,6 +3,7 @@ from warnings import warn
 
 from redis import Redis
 
+from redisvl.extensions._namespace import matches_existing_schema
 from redisvl.extensions.constants import (
     CONTENT_FIELD_NAME,
     CREATE_INDEX_OVERWRITE_CONFLICT,
@@ -170,7 +171,9 @@ class SemanticMessageHistory(BaseMessageHistory):
                 existing_index = SearchIndex.from_existing(
                     name, redis_client=self._index._redis_client
                 )
-                if existing_index.schema.to_dict() != self._index.schema.to_dict():
+                if not matches_existing_schema(
+                    existing_index.schema, self._index.schema
+                ):
                     raise ValueError(
                         f"Existing index {name} schema does not match the user provided schema for the semantic message history. "
                         "If you wish to overwrite the index schema, set overwrite=True during initialization."
