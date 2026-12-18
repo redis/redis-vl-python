@@ -1,6 +1,7 @@
 import pytest
 
 from redisvl.extensions.router import Route, SemanticRouter
+from redisvl.redis.utils import hashify
 from redisvl.utils.vectorize import CustomVectorizer
 from tests.conftest import skip_if_no_redis_search
 
@@ -51,6 +52,13 @@ def test_get_route_references_selects_exactly_the_named_route(
         assert sorted((r["route_name"], r["reference"]) for r in references) == [
             (route.name, reference) for reference in sorted(route.references)
         ]
+
+    # A key alone reads that key, even when the reference text is shared.
+    key = router._route_ref_key(router._index, "billing:refunds", hashify("help"))
+    assert [
+        (r["route_name"], r["reference"])
+        for r in router.get_route_references(keys=[key])
+    ] == [("billing:refunds", "help")]
 
 
 def test_delete_route_references_keeps_a_route_nested_under_the_name(

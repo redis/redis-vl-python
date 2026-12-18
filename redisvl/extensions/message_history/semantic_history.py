@@ -182,7 +182,7 @@ class SemanticMessageHistory(BaseMessageHistory):
         else:
             logger.debug(
                 f"create_index=False: assuming index {name!r} exists over prefix "
-                f"{prefix!r} with {vectorizer.dims} vector dimensions. Its schema "
+                f"{schema.index.prefix!r} with {vectorizer.dims} vector dimensions. Its schema "
                 "is not verified."
             )
 

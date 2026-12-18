@@ -28,7 +28,7 @@ from redisvl.extensions.router.schema import (
 )
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.query import FilterQuery, VectorRangeQuery
-from redisvl.query.filter import FilterExpression, Tag
+from redisvl.query.filter import Tag
 from redisvl.redis.connection import RedisConnectionFactory, _split_from_existing_kwargs
 from redisvl.redis.utils import convert_bytes, hashify, make_dict
 from redisvl.types import SyncRedisClient
@@ -46,6 +46,7 @@ logger = get_logger(__name__)
 
 # A reference key ends in hashify(reference): a SHA-256 hex digest.
 _REFERENCE_HASH = re.compile(r"[0-9a-f]{64}")
+_REFERENCE_FIELDS = ["reference_id", "route_name", "reference"]
 
 # Used only when the caller passes no vectorizer, which is deprecated. It stays
 # at the model existing data was written with until the fallback is removed.
@@ -1253,10 +1254,7 @@ class SemanticRouter(BaseModel):
                     "reference ids must be non-empty strings; received an empty id"
                 )
             fe = Tag("reference_id") == id
-            fq = FilterQuery(
-                return_fields=["reference_id", "route_name", "reference"],
-                filter_expression=fe,
-            )
+            fq = FilterQuery(return_fields=_REFERENCE_FIELDS, filter_expression=fe)
             queries.append(fq)
 
         return queries
@@ -1267,14 +1265,25 @@ class SemanticRouter(BaseModel):
         reference_ids: list[str] | None = None,
         keys: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Get references for an existing route route.
+        """Get the stored references of a route, by route name, ids or keys.
 
         Args:
-            router_name (str): The name of the router.
-            references (Union[str, List[str]]): The reference or list of references to add.
+            route_name (str): Selects exactly the references of this route: a
+                route named ``billing:refunds`` is not part of ``billing``.
+            reference_ids (Optional[List[str]]): Reference ids to look up. Two
+                routes holding the same reference text share an id, so prefer
+                ``route_name`` or ``keys`` when routes may overlap.
+            keys (Optional[List[str]]): Full reference keys
+                (``<router>:<route>:<reference_hash>``), with or without
+                ``route_name``.
 
         Returns:
-            List[Dict[str, Any]]]: Reference objects stored
+            List[Dict[str, Any]]: The stored references found, which is empty
+            when nothing matches.
+
+        Raises:
+            ValueError: If none of ``route_name``, ``reference_ids`` or ``keys``
+                is given.
         """
 
         if reference_ids:
@@ -1286,10 +1295,7 @@ class SemanticRouter(BaseModel):
             # so each query is pinned to its own key rather than run by id.
             queries = []
             for key in convert_bytes(list(keys)):
-                query = FilterQuery(
-                    return_fields=["reference_id", "route_name", "reference"],
-                    filter_expression=FilterExpression("*"),
-                )
+                query = FilterQuery(return_fields=_REFERENCE_FIELDS)
                 query.limit_ids(key)
                 queries.append(query)
         else:
@@ -1307,12 +1313,14 @@ class SemanticRouter(BaseModel):
         reference_ids: list[str] | None = None,
         keys: list[str] | None = None,
     ) -> int:
-        """Get references for an existing semantic router route.
+        """Delete references from a route, by route name, ids or keys.
 
         Args:
-            router_name Optional(str): The name of the router.
-            reference_ids Optional(List[str]]): The reference or list of references to delete.
-            keys Optional(List[str]]): List of fully qualified keys (prefix:router:reference_id) to delete.
+            route_name (str): Deletes exactly the references of this route: a
+                route named ``billing:refunds`` is not part of ``billing``.
+            reference_ids (Optional[List[str]]): Reference ids to delete.
+            keys (Optional[List[str]]): Full reference keys
+                (``<router>:<route>:<reference_hash>``) to delete.
 
         Returns:
             int: Number of objects deleted

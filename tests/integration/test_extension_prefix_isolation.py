@@ -60,11 +60,12 @@ def test_instance_whose_name_shares_a_start_is_isolated(make, client, redis_test
     skip_if_no_redis_search(client)
     name = redis_test_name("isolated")
     sibling = make(f"{name}10", client)
-    own = make(name, client)
     try:
-        assert count(own) == 1
-
-        own.delete()
+        own = make(name, client)
+        try:
+            assert count(own) == 1
+        finally:
+            own.delete()
 
         assert count(sibling) == 1
     finally:
@@ -92,3 +93,23 @@ def test_index_with_legacy_prefix_is_accepted_with_warning(
         assert f"created over the prefix {name!r}" in caplog.text
     finally:
         extension.delete()
+
+
+def test_history_warns_on_a_legacy_index_it_cannot_parse(
+    client, redis_test_name, caplog
+):
+    # An old MessageHistory index: bare prefix, no metadata field, plus a field
+    # type RedisVL does not parse. Construction must still succeed and warn.
+    skip_if_no_redis_search(client)
+    name = redis_test_name("legacy_unparsed")
+    client.execute_command(
+        "FT.CREATE", name, "ON", "HASH", "PREFIX", "1", name, "SCHEMA",
+        "role", "TAG", "content", "TEXT", "shape", "GEOSHAPE",
+    )  # fmt: skip
+    try:
+        with caplog.at_level(logging.WARNING):
+            MessageHistory(name=name, redis_client=client)
+
+        assert f"created over the prefix {name!r}" in caplog.text
+    finally:
+        client.execute_command("FT.DROPINDEX", name)

@@ -43,9 +43,9 @@ Route names follow the same rule inside one router. A route's references are sto
 
 ### Indexes created by earlier releases
 
-Up to RedisVL 0.35, the extensions created their indexes over the bare name (`support` rather than `support:`). Such an index also covers the keys of every instance whose name starts with the same characters, so `SemanticCache` hits, message history reads and router matches could include another instance's entries, and `clear()` or `delete()` could remove them. The keys themselves have not changed.
+Up to RedisVL 0.35.0, the extensions created their indexes over the bare name (`support` rather than `support:`). Such an index also covers the keys of every instance whose name starts with the same characters, so `SemanticCache` hits, message history reads and router matches could include another instance's entries, and `clear()` or `delete()` could remove them. The keys themselves have not changed.
 
-An existing index keeps working: the extension accepts it instead of reporting a schema mismatch, and logs a warning that names the index. It keeps the old, wider coverage until you rebuild it. Rebuilding changes only the index definition, so no data is lost: drop the index while keeping its documents, then construct the extension again, and Redis indexes the existing keys under the new prefix in the background.
+An existing index keeps working. When RedisVL manages the index (the default, `create_index=True`), the extension accepts it rather than treating the prefix as a schema mismatch, and logs a warning that names the index. With `create_index=False` nothing reads the live index, so no warning appears; check the provisioned prefix as the last paragraph of this section describes. It keeps the old, wider coverage until you rebuild it. Rebuilding changes only the index definition, so no data is lost: drop the index while keeping its documents, then construct the extension again, and Redis indexes the existing keys under the new prefix in the background.
 
 ```python
 from redisvl.index import SearchIndex

@@ -2,7 +2,7 @@ from typing import Any
 
 from redis import Redis
 
-from redisvl.extensions._namespace import matches_existing_schema
+from redisvl.extensions._namespace import warn_if_legacy_index
 from redisvl.extensions.constants import (
     CONTENT_FIELD_NAME,
     EXTERNAL_INDEX_DROP_CONFLICT,
@@ -85,21 +85,13 @@ class MessageHistory(BaseMessageHistory):
         self._aindex: AsyncSearchIndex | None = None
         if create_index:
             if self._index.exists():
-                # MessageHistory has never rejected a differing live index, so
-                # the result is not acted on: the call only warns when the index
-                # predates the separator in its prefix.
-                matches_existing_schema(
-                    SearchIndex.from_existing(
-                        name, redis_client=self._index._redis_client
-                    ).schema,
-                    self._index.schema,
-                )
+                warn_if_legacy_index(self._index)
             else:
                 self._index.create(overwrite=False)
         else:
             logger.debug(
                 f"create_index=False: assuming index {name!r} exists over prefix "
-                f"{prefix!r}."
+                f"{schema.index.prefix!r}."
             )
 
         self._default_session_filter = Tag(SESSION_FIELD_NAME) == self._session_tag
