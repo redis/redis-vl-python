@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, PrivateAttr
 from tenacity import retry, stop_after_attempt, wait_random_exponential
 from tenacity.retry import retry_if_exception
 
@@ -47,6 +47,19 @@ def _is_retryable(exc: BaseException) -> bool:
     return not isinstance(exc, (TypeError, *_credential_errors()))
 
 
+def _image_format(data: bytes) -> str:
+    """Nova's `format` for an image, read from its bytes (Nova checks they match)."""
+    if data.startswith(b"\x89PNG"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if data.startswith(b"GIF8"):
+        return "gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    raise TypeError("Amazon Nova models accept PNG, JPEG, GIF or WEBP images.")
+
+
 class BedrockVectorizer(BaseVectorizer):
     """The BedrockVectorizer class utilizes Amazon Bedrock's API to generate
     embeddings for text or image data.
@@ -58,6 +71,10 @@ class BedrockVectorizer(BaseVectorizer):
     Center (SSO), assumed IAM roles, containers, or instance metadata, with
     refresh handled by the SDK where supported. The region defaults to
     us-east-1 when neither `aws_region` nor `AWS_REGION` is set.
+
+    Model IDs starting with `amazon.nova` use the Amazon Nova Multimodal
+    Embeddings request and response schema, one text or image per request.
+    Other model IDs use the Amazon Titan schema.
 
     The vectorizer supports synchronous operations with batch processing and
     preprocessing capabilities.
@@ -114,9 +131,23 @@ class BedrockVectorizer(BaseVectorizer):
             batch_size=2
         )
 
+        # Amazon Nova Multimodal Embeddings, 1024 dimensions
+        vectorizer = BedrockVectorizer(
+            model="amazon.nova-2-multimodal-embeddings-v1:0",
+            embedding_dimension=1024,
+        )
+        # Content is indexed with the default GENERIC_INDEX purpose
+        image_embedding = vectorizer.embed(Path("path/to/your/image.jpg"))
+        # A text query for searching image embeddings
+        query_embedding = vectorizer.embed(
+            "Hello", embedding_purpose="IMAGE_RETRIEVAL"
+        )
+
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+    _embedding_purpose: str = PrivateAttr(default="GENERIC_INDEX")
+    _embedding_dimension: int | None = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -124,6 +155,9 @@ class BedrockVectorizer(BaseVectorizer):
         api_config: dict[str, str] | None = None,
         dtype: str = "float32",
         cache: "EmbeddingsCache | None" = None,
+        *,
+        embedding_purpose: str = "GENERIC_INDEX",
+        embedding_dimension: int | None = None,
         **kwargs,
     ) -> None:
         """Initialize the AWS Bedrock Vectorizer.
@@ -139,11 +173,19 @@ class BedrockVectorizer(BaseVectorizer):
                 Defaults to 'float32'.
             cache (Optional[EmbeddingsCache]): Optional EmbeddingsCache instance to cache embeddings for
                 better performance with repeated texts. Defaults to None.
+            embedding_purpose (str): Amazon Nova `embeddingPurpose`, e.g.
+                'GENERIC_INDEX' or 'GENERIC_RETRIEVAL'. Overridable per call with
+                `embed(..., embedding_purpose=...)`. Titan models ignore it.
+                Defaults to 'GENERIC_INDEX'.
+            embedding_dimension (Optional[int]): Amazon Nova `embeddingDimension`
+                (256, 384, 1024 or 3072); sets `dims`. Fixed for the vectorizer's
+                lifetime. Defaults to None, which uses the model default (3072).
 
         Raises:
             ValueError: If the explicit key pair is incomplete or empty, a session
                 token is supplied without both keys, credential values conflict
-                between api_config and keyword arguments, or the dtype is invalid.
+                between api_config and keyword arguments, the dtype is invalid, or
+                embedding_dimension is set for a model that is not Amazon Nova.
             ImportError: If boto3 is not installed.
             botocore.exceptions.NoCredentialsError: If the SDK cannot find credentials.
             botocore.exceptions.CredentialRetrievalError: If a provider fails to
@@ -151,6 +193,13 @@ class BedrockVectorizer(BaseVectorizer):
                 propagate directly.
         """
         super().__init__(model=model, dtype=dtype, cache=cache)
+        if embedding_dimension is not None and not self._is_nova:
+            raise ValueError(
+                "embedding_dimension is only supported for Amazon Nova models."
+            )
+        # Set before _setup so the dimension probe sends the same parameters.
+        self._embedding_purpose = embedding_purpose
+        self._embedding_dimension = embedding_dimension
         # Initialize client and set up the model
         self._setup(api_config, **kwargs)
 
@@ -293,19 +342,21 @@ class BedrockVectorizer(BaseVectorizer):
 
         Raises:
             TypeError: If content is not a string, Path, or PIL.Image.Image
+            TypeError: If an image for a Nova model is not PNG, JPEG, GIF or WEBP
             ValueError: If attempting to embed an image with a text model
             ValueError: If embedding fails
         """
         from botocore.exceptions import ValidationError
 
-        body = self._serialize_request_body(content)
+        purpose = kwargs.pop("embedding_purpose", self._embedding_purpose)
+        body = self._request_body(content, purpose)
 
         try:
             response = self._client.invoke_model(
                 modelId=self.model, body=json.dumps(body), **kwargs
             )
             response_body = json.loads(response["body"].read())
-            return response_body["embedding"]
+            return self._parse_embedding(response_body)
         except ValidationError as e:
             if "Malformed input request" in str(e) and "inputImage" in body:
                 raise ValueError("Attempted to embed image with text model.") from e
@@ -338,6 +389,7 @@ class BedrockVectorizer(BaseVectorizer):
         Raises:
             TypeError: If `contents` is not a list
             TypeError: If each item in `contents` is not a string, Path, or PIL.Image.Image
+            TypeError: If an image for a Nova model is not PNG, JPEG, GIF or WEBP
             ValueError: If attempting to embed an image with a text model
             ValueError: If embedding fails
         """
@@ -346,6 +398,7 @@ class BedrockVectorizer(BaseVectorizer):
         if not isinstance(contents, list):
             raise TypeError("`contents` must be a list")
 
+        purpose = kwargs.pop("embedding_purpose", self._embedding_purpose)
         try:
             embeddings: list[list[float]] = []
 
@@ -354,7 +407,7 @@ class BedrockVectorizer(BaseVectorizer):
                 # doesn't support batch embedding
                 batch_embeddings = []
                 for content in batch:
-                    body = self._serialize_request_body(content)
+                    body = self._request_body(content, purpose)
 
                     try:
                         response = self._client.invoke_model(
@@ -370,28 +423,75 @@ class BedrockVectorizer(BaseVectorizer):
                         raise e
 
                     response_body = json.loads(response["body"].read())
-                    batch_embeddings.append(response_body["embedding"])
+                    batch_embeddings.append(self._parse_embedding(response_body))
 
                 embeddings.extend(batch_embeddings)
 
             return embeddings
+        except TypeError:
+            raise
         except _credential_errors():
             raise
         except Exception as e:
             raise ValueError(f"Embedding texts failed: {e}")
 
+    @property
+    def _is_nova(self) -> bool:
+        return self.model.startswith("amazon.nova")
+
+    def _request_body(self, content: Any, purpose: str) -> dict[Any, Any]:
+        """Serialize one input in the request schema of the model."""
+        if self._is_nova:
+            return self._serialize_nova_request_body(content, purpose)
+        return self._serialize_request_body(content)
+
+    def _parse_embedding(self, response_body: dict[str, Any]) -> list[float]:
+        """Read the embedding from a response in the schema of the model."""
+        if self._is_nova:
+            # A text or image request returns exactly one entry.
+            return response_body["embeddings"][0]["embedding"]
+        return response_body["embedding"]
+
     def _serialize_request_body(
         self, content: Any
     ) -> dict[Literal["inputText", "inputImage"], str]:
-        """Serialize the request body for the Bedrock API."""
+        """Serialize the request body for Amazon Titan models."""
         if isinstance(content, str):
             return {"inputText": content}
-        elif isinstance(content, Path):
-            return {"inputImage": self._b64encode_image(content.read_bytes())}
-        elif _PILLOW_INSTALLED and isinstance(content, Image.Image):
+        return {"inputImage": self._b64encode_image(self._image_bytes(content))}
+
+    def _serialize_nova_request_body(
+        self, content: Any, purpose: str
+    ) -> dict[str, Any]:
+        """Serialize the request body for Amazon Nova models."""
+        params: dict[str, Any] = {"embeddingPurpose": purpose}
+        if self._embedding_dimension is not None:
+            params["embeddingDimension"] = self._embedding_dimension
+        if isinstance(content, str):
+            # NONE: text over the model's limit fails with the provider's error
+            # instead of being cut.
+            params["text"] = {"truncationMode": "NONE", "value": content}
+        else:
+            image = self._image_bytes(content)
+            params["image"] = {
+                "format": _image_format(image),
+                "source": {"bytes": self._b64encode_image(image)},
+            }
+        return {
+            "schemaVersion": "nova-multimodal-embed-v1",
+            "taskType": "SINGLE_EMBEDDING",
+            "singleEmbeddingParams": params,
+        }
+
+    @staticmethod
+    def _image_bytes(content: Any) -> bytes:
+        """Read a Path to an image file, or encode a PIL image as PNG."""
+        if isinstance(content, Path):
+            return content.read_bytes()
+        if _PILLOW_INSTALLED and isinstance(content, Image.Image):
             bytes_data = io.BytesIO()
             content.save(bytes_data, format="PNG")
-            return {"inputImage": self._b64encode_image(bytes_data.getvalue())}
+            return bytes_data.getvalue()
         raise TypeError(
             "Content must be a string, Path to image-file, or PIL.Image.Image"
         )
