@@ -422,9 +422,20 @@ async def test_different_vector_dtypes(
         assert [m.name for m in router.route_many("hello", max_k=5)] == ["greeting"]
         matches = await router.aroute_many("hello", max_k=5)
         assert [m.name for m in matches] == ["greeting"]
+
+        reopened = SemanticRouter.from_existing(router.name, redis_url=redis_url)
+        assert reopened.vectorizer.dtype == dtype
     finally:
         router.delete()
         await router.adisconnect()
+
+
+def test_stored_config_without_dtype_opens_as_float32(semantic_router, client):
+    key = f"{semantic_router.name}:route_config"
+    client.json().delete(key, "$.vectorizer.dtype")
+
+    reopened = SemanticRouter.from_existing(semantic_router.name, redis_client=client)
+    assert reopened.vectorizer.dtype == "float32"
 
 
 def test_bad_dtype_connecting_to_exiting_router(

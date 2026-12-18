@@ -169,6 +169,7 @@ def _router(references=("hello", "hi there")):
 
     vectorizer = Mock(spec=BaseVectorizer)
     vectorizer.type, vectorizer.model = "hf", "fake-model"
+    vectorizer.dtype = "float32"
 
     router = SemanticRouter.model_construct(
         name="rtr",
