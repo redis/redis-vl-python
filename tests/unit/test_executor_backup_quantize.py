@@ -8,6 +8,7 @@ Verifies:
 """
 
 import struct
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -102,6 +103,22 @@ def _successful_validation():
         {"num_docs": 2, "vector_index_sz_mb": 1},
         0.01,
     )
+
+
+def _mock_source_and_target():
+    mock_client = MagicMock()
+    mock_client.info.return_value = {}
+    mock_client.config_get.return_value = {}
+    mock_pipe = MagicMock()
+    mock_client.pipeline.return_value = mock_pipe
+
+    source_index = MagicMock()
+    source_index._redis_client = mock_client
+    source_index.delete = MagicMock()
+
+    target_index = MagicMock()
+    target_index.create = MagicMock()
+    return mock_client, source_index, target_index
 
 
 class TestDumpVectors:
@@ -372,42 +389,42 @@ class TestMandatoryBackupEnforcement:
                 _require_backup_dir(str(backup_dir))
 
 
-class TestApplyCrashResume:
-    def _mock_source_and_target(self):
-        mock_client = MagicMock()
-        mock_client.info.return_value = {}
-        mock_client.config_get.return_value = {}
-        mock_pipe = MagicMock()
-        mock_client.pipeline.return_value = mock_pipe
+def _checkpoint_identity_for(plan) -> dict:
+    from redisvl.migration.executor import _checkpoint_identity
+    from redisvl.migration.planner import MigrationPlanner
 
-        source_index = MagicMock()
-        source_index._redis_client = mock_client
-        source_index.delete = MagicMock()
+    datatype_changes = MigrationPlanner.get_vector_datatype_changes(
+        plan.source.schema_snapshot,
+        plan.merged_target_schema,
+        rename_operations=plan.rename_operations,
+    )
+    return _checkpoint_identity(plan, datatype_changes)
 
-        target_index = MagicMock()
-        target_index.create = MagicMock()
-        return mock_client, source_index, target_index
 
-    def _create_ready_backup(self, backup_path, plan=None):
-        from redisvl.migration.backup import VectorBackup
-        from redisvl.migration.executor import _checkpoint_identity
+_DATATYPE_CHANGES = {"embedding": {"source": "float32", "target": "float16", "dims": 4}}
 
-        plan = plan or _make_migration_plan()
-        datatype_changes = {
-            "embedding": {"source": "float32", "target": "float16", "dims": 4}
-        }
-        backup = VectorBackup.create(
-            path=backup_path,
-            index_name="idx",
-            fields=datatype_changes,
-            batch_size=1,
-            **_checkpoint_identity(plan, datatype_changes),
-        )
-        vec = _make_float32_vector(4)
-        backup.write_batch(0, ["doc:1"], {"doc:1": {"embedding": vec}})
+
+def _write_backup_checkpoint(backup_path, *, index_name, plan, phase):
+    from redisvl.migration.backup import VectorBackup
+
+    backup = VectorBackup.create(
+        path=backup_path,
+        index_name=index_name,
+        fields=_DATATYPE_CHANGES,
+        batch_size=1,
+        **_checkpoint_identity_for(plan),
+    )
+    backup.write_batch(0, ["doc:1"], {"doc:1": {"embedding": _make_float32_vector(4)}})
+    if phase != "dump":
         backup.mark_dump_complete()
-        return backup
+    if phase == "completed":
+        backup.start_quantize()
+        backup.mark_batch_quantized(0)
+        backup.mark_complete()
+    return backup
 
+
+class TestApplyCrashResume:
     def test_ready_backup_with_live_source_drops_before_resume(self, tmp_path):
         from redisvl.migration.backup import VectorBackup
         from redisvl.migration.executor import MigrationExecutor, _resolve_backup_path
@@ -416,11 +433,13 @@ class TestApplyCrashResume:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        self._create_ready_backup(backup_path, plan)
+        _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
 
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
-        _, source_index, target_index = self._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(
@@ -461,14 +480,16 @@ class TestApplyCrashResume:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        backup = self._create_ready_backup(backup_path, plan)
+        backup = _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
         backup.start_quantize()
         backup.mark_batch_quantized(0)
         backup.mark_complete()
 
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
-        _, source_index, target_index = self._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(
@@ -505,14 +526,16 @@ class TestApplyCrashResume:
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        backup = self._create_ready_backup(backup_path, plan)
+        backup = _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
         backup.start_quantize()
         backup.mark_batch_quantized(0)
         backup.mark_complete()
 
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
-        _, source_index, target_index = self._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(
@@ -593,7 +616,7 @@ class TestApplyCrashResume:
 
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
-        _, source_index, target_index = self._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(
@@ -665,7 +688,7 @@ class TestApplyCrashResume:
 
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
-        _, source_index, target_index = self._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(
@@ -700,39 +723,70 @@ class TestApplyCrashResume:
         assert quantize_mock.call_args.kwargs["num_workers"] == 2
         assert quantize_mock.call_args.kwargs["batch_size"] == 7
 
-    def test_checkpoint_plan_mismatch_with_missing_source_fails_before_create(
-        self, tmp_path
+    @pytest.mark.parametrize(
+        "fail_at, backup_phase",
+        [("quantize", "active"), ("create", "completed")],
+    )
+    def test_failure_after_drop_reports_and_keeps_backup(
+        self, tmp_path, fail_at, backup_phase
     ):
+        """A crash after the source index is dropped must leave the backup
+        resumable and tell the operator how to recover."""
+        from redisvl.migration.backup import VectorBackup
         from redisvl.migration.executor import MigrationExecutor, _resolve_backup_path
 
-        original_plan = _make_migration_plan(target_dtype="float16")
-        retry_plan = _make_migration_plan(target_dtype="int8")
+        plan = _make_migration_plan()
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         backup_path = _resolve_backup_path(str(backup_dir), "idx")
-        backup = self._create_ready_backup(backup_path, original_plan)
-        backup.start_quantize()
-        backup.mark_batch_quantized(0)
-        backup.mark_complete()
+        _write_backup_checkpoint(
+            backup_path, index_name="idx", plan=plan, phase="ready"
+        )
 
         executor = MigrationExecutor()
+        executor.validator.validate = MagicMock()
+        _, source_index, target_index = _mock_source_and_target()
+        boom = RuntimeError("boom")
+        if fail_at == "create":
+            target_index.create.side_effect = boom
 
         with (
             patch(
                 "redisvl.migration.executor.current_source_matches_snapshot",
-                side_effect=[False, False],
+                side_effect=[True, False],
             ),
-            patch("redisvl.migration.executor.SearchIndex.from_dict") as from_dict,
+            patch(
+                "redisvl.migration.executor.SearchIndex.from_existing",
+                return_value=source_index,
+            ),
+            patch(
+                "redisvl.migration.executor.SearchIndex.from_dict",
+                return_value=target_index,
+            ),
+            patch(
+                "redisvl.migration.quantize.pipeline_write_vectors",
+                side_effect=boom if fail_at == "quantize" else None,
+            ),
         ):
             report = executor.apply(
-                retry_plan,
-                redis_client=MagicMock(),
-                backup_dir=str(backup_dir),
+                plan, redis_client=MagicMock(), backup_dir=str(backup_dir)
             )
 
-        from_dict.assert_not_called()
+        source_index.delete.assert_called_once_with(drop=False)
+        executor.validator.validate.assert_not_called()
         assert report.result == "failed"
-        assert "does not match this migration plan" in report.validation.errors[0]
+        assert report.validation.errors == ["Migration execution failed: boom"]
+        assert report.manual_actions == [
+            "Inspect the Redis index state before retrying.",
+            "If the source index was dropped, recreate it from the saved migration plan.",
+        ]
+        assert report.timings.total_migration_duration_seconds is not None
+        reloaded = VectorBackup.load(backup_path)
+        assert reloaded is not None
+        assert reloaded.header.phase == backup_phase
+        assert list(reloaded.iter_batches()) == [
+            (["doc:1"], {"doc:1": {"embedding": _make_float32_vector(4)}})
+        ]
 
     def test_empty_quantization_reports_no_backup_path(self, tmp_path):
         from redisvl.migration.executor import MigrationExecutor
@@ -741,7 +795,7 @@ class TestApplyCrashResume:
         plan.source.stats_snapshot["num_docs"] = 0
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
-        _, source_index, target_index = self._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(
@@ -773,13 +827,262 @@ class TestApplyCrashResume:
         assert report.backup.backup_paths == []
 
 
+def _write_manifest_checkpoint(backup_path, *, index_name, plan, phase, backup_dir):
+    from redisvl.migration.backup import MultiWorkerBackupManifest
+    from redisvl.migration.quantize import build_worker_backup_paths
+
+    worker_paths = build_worker_backup_paths(str(backup_dir), index_name, 2)
+    manifest = MultiWorkerBackupManifest.create(
+        backup_path,
+        index_name=index_name,
+        batch_size=1,
+        requested_workers=2,
+        key_slices=[["doc:1"], ["doc:2"]],
+        worker_backup_paths=worker_paths,
+        **_checkpoint_identity_for(plan),
+    )
+    manifest.mark_index_dropped()
+    if phase == "quantized":
+        manifest.mark_quantizing()
+        manifest.mark_quantized()
+    for worker_path in worker_paths:
+        for suffix in (".header", ".data"):
+            Path(worker_path + suffix).write_bytes(b"shard")
+
+
+class TestApplyResumeDecisions:
+    """What apply() deletes, keeps or refuses for each checkpoint it finds.
+
+    A "restart" deletes the stale checkpoint and runs a fresh migration from
+    the live source, which leaves a new backup carrying this plan's identity.
+    A refusal returns before any index is loaded and leaves every checkpoint
+    file byte-for-byte intact, because it may be the only copy of the
+    original vectors.
+    """
+
+    @pytest.mark.parametrize(
+        "kind, owner, checkpoint_dtype, phase, source_live, expected",
+        [
+            pytest.param(
+                "backup",
+                "other",
+                "float16",
+                "ready",
+                True,
+                {"result": "failed", "error": "Backup already exists", "kept": True},
+                id="backup-for-other-index-is-never-overwritten",
+            ),
+            pytest.param(
+                "backup",
+                "idx",
+                "int8",
+                "completed",
+                True,
+                {"result": "succeeded", "kept": False},
+                id="backup-plan-mismatch-live-source-restarts",
+            ),
+            pytest.param(
+                "backup",
+                "idx",
+                "int8",
+                "completed",
+                False,
+                {
+                    "result": "failed",
+                    "error": "vector backup does not match",
+                    "kept": True,
+                    "refused": True,
+                },
+                id="backup-plan-mismatch-missing-source-refuses",
+            ),
+            pytest.param(
+                "backup",
+                "idx",
+                "float16",
+                "dump",
+                True,
+                {"result": "succeeded", "kept": False},
+                id="partial-dump-live-source-restarts",
+            ),
+            pytest.param(
+                "backup",
+                "idx",
+                "float16",
+                "dump",
+                False,
+                {
+                    "result": "failed",
+                    "error": "incomplete vector backup",
+                    "kept": True,
+                    "refused": True,
+                },
+                id="partial-dump-missing-source-refuses",
+            ),
+            pytest.param(
+                "manifest",
+                "other",
+                "float16",
+                "index_dropped",
+                True,
+                {"result": "succeeded", "kept": True},
+                id="manifest-for-other-index-is-ignored",
+            ),
+            pytest.param(
+                "manifest",
+                "idx",
+                "int8",
+                "index_dropped",
+                True,
+                {"result": "succeeded", "kept": False},
+                id="manifest-plan-mismatch-live-source-restarts",
+            ),
+            pytest.param(
+                "manifest",
+                "idx",
+                "int8",
+                "index_dropped",
+                False,
+                {
+                    "result": "failed",
+                    "error": "manifest does not match",
+                    "kept": True,
+                    "refused": True,
+                },
+                id="manifest-plan-mismatch-missing-source-refuses",
+            ),
+            pytest.param(
+                "manifest",
+                "idx",
+                "float16",
+                "quantized",
+                True,
+                {"result": "succeeded", "kept": False},
+                id="quantized-manifest-stale-for-live-source-restarts",
+            ),
+            pytest.param(
+                "manifest",
+                "idx",
+                "float16",
+                "index_dropped",
+                False,
+                {
+                    "result": "failed",
+                    "error": "redis_url is required to resume",
+                    "kept": True,
+                    "refused": True,
+                },
+                id="dropped-manifest-without-redis-url-refuses",
+            ),
+            pytest.param(
+                None,
+                None,
+                None,
+                None,
+                False,
+                {
+                    "result": "failed",
+                    "error": "no longer matches the saved source snapshot",
+                    "kept": True,
+                    "refused": True,
+                },
+                id="source-drift-without-checkpoint-refuses",
+            ),
+        ],
+    )
+    def test_checkpoint_decision(
+        self, tmp_path, kind, owner, checkpoint_dtype, phase, source_live, expected
+    ):
+        from redisvl.migration.backup import VectorBackup
+        from redisvl.migration.executor import MigrationExecutor, _resolve_backup_path
+
+        plan = _make_migration_plan()
+        backup_dir = tmp_path / "backups"
+        backup_dir.mkdir()
+        backup_path = _resolve_backup_path(str(backup_dir), "idx")
+        # Shares the backup prefix, so only an exact-suffix delete spares it.
+        bystander = Path(backup_path + "2.header")
+        bystander.write_text("{}")
+        if kind == "backup":
+            _write_backup_checkpoint(
+                backup_path,
+                index_name=owner,
+                plan=_make_migration_plan(target_dtype=checkpoint_dtype),
+                phase=phase,
+            )
+        elif kind == "manifest":
+            _write_manifest_checkpoint(
+                backup_path,
+                index_name=owner,
+                plan=_make_migration_plan(target_dtype=checkpoint_dtype),
+                phase=phase,
+                backup_dir=backup_dir,
+            )
+        checkpoint_files = {
+            path: path.read_bytes()
+            for path in backup_dir.iterdir()
+            if path != bystander
+        }
+
+        executor = MigrationExecutor()
+        executor.validator.validate = MagicMock(return_value=_successful_validation())
+        client, source_index, target_index = _mock_source_and_target()
+        client.pipeline.return_value.execute.return_value = [_make_float32_vector(4)]
+
+        with (
+            patch(
+                "redisvl.migration.executor.current_source_matches_snapshot",
+                side_effect=[source_live, False],
+            ),
+            patch(
+                "redisvl.migration.executor.SearchIndex.from_existing",
+                return_value=source_index,
+            ) as from_existing,
+            patch(
+                "redisvl.migration.executor.SearchIndex.from_dict",
+                return_value=target_index,
+            ) as from_dict,
+            patch.object(
+                executor, "_enumerate_indexed_keys", return_value=iter(["doc:1"])
+            ),
+            patch(
+                "redisvl.migration.executor.wait_for_index_ready",
+                return_value=({"num_docs": 2, "vector_index_sz_mb": 1}, 0.01),
+            ),
+        ):
+            report = executor.apply(
+                plan, redis_client=MagicMock(), backup_dir=str(backup_dir)
+            )
+
+        assert report.result == expected["result"], report.validation.errors
+        assert bystander.read_text() == "{}"
+        if "error" in expected:
+            assert expected["error"] in report.validation.errors[0]
+            source_index.delete.assert_not_called()
+        if expected.get("refused"):
+            from_existing.assert_not_called()
+            from_dict.assert_not_called()
+        if expected["kept"]:
+            assert {p: p.read_bytes() for p in checkpoint_files} == checkpoint_files
+        else:
+            # The fresh backup reuses the single-worker prefix; every other
+            # stale file (manifest, worker shards) must be gone.
+            reused = {Path(backup_path + ".header"), Path(backup_path + ".data")}
+            assert not [p for p in checkpoint_files if p not in reused and p.exists()]
+        if expected["result"] == "succeeded":
+            source_index.delete.assert_called_once_with(drop=False)
+            fresh = VectorBackup.load(backup_path)
+            assert fresh is not None
+            assert fresh.header.phase == "validated"
+            assert fresh.header.plan_hash == _checkpoint_identity_for(plan)["plan_hash"]
+
+
 class TestSameWidthGuard:
     def test_hash_same_width_returns_before_drop(self, tmp_path):
         from redisvl.migration.executor import MigrationExecutor
 
         plan = _make_migration_plan(source_dtype="float16", target_dtype="bfloat16")
         executor = MigrationExecutor()
-        _, source_index, target_index = TestApplyCrashResume()._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(
@@ -813,7 +1116,7 @@ class TestSameWidthGuard:
         )
         executor = MigrationExecutor()
         executor.validator.validate = MagicMock(return_value=_successful_validation())
-        _, source_index, target_index = TestApplyCrashResume()._mock_source_and_target()
+        _, source_index, target_index = _mock_source_and_target()
 
         with (
             patch(

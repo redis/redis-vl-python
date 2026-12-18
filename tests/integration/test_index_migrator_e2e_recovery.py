@@ -539,3 +539,209 @@ def test_json_same_width_datatype_change_is_schema_only_end_to_end(
         assert str(vector_field.attrs.datatype).lower() == "bfloat16"
     finally:
         _cleanup(redis_url, client, index_name, prefix)
+
+
+@pytest.mark.parametrize(
+    "checkpoint",
+    ["backup_ready", "manifest_prepared", "manifest_prepared_source_dropped"],
+)
+def test_resume_with_prefix_change_moves_and_requantizes_keys_end_to_end(
+    redis_url, client, worker_id, tmp_path, checkpoint
+):
+    """Resuming before the key rename must rename every key and re-encode it
+    under the new prefix, whichever checkpoint it resumes from.
+
+    ``manifest_prepared_source_dropped`` is a crash between dropping the source
+    index and recording the drop in the manifest.
+    """
+    uid = _uid(worker_id)
+    index_name = f"e2e_resume_prefix_{uid}"
+    old_prefix = f"e2e_resume_old:{uid}"
+    new_prefix = f"e2e_resume_new:{uid}"
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    docs = _hash_docs(count=4)
+
+    source_index = SearchIndex.from_dict(
+        _hash_schema(index_name, old_prefix), redis_url=redis_url
+    )
+    source_index.create(overwrite=True)
+    source_index.load(docs, id_field="doc_id")
+
+    try:
+        plan = _create_plan(
+            redis_url,
+            tmp_path,
+            index_name,
+            {
+                "index": {"prefix": new_prefix},
+                "update_fields": [
+                    {"name": "embedding", "attrs": {"datatype": "float16"}}
+                ],
+            },
+        )
+        keys = [_key(old_prefix, doc["doc_id"]) for doc in docs]
+        key_prefix = {"source": plan.source.keyspace.prefixes[0], "target": new_prefix}
+        backup_path = _resolve_backup_path(str(backup_dir), index_name)
+        if checkpoint == "backup_ready":
+            MigrationExecutor()._dump_vectors(
+                client=client,
+                index_name=index_name,
+                keys=keys,
+                datatype_changes=_datatype_changes(plan),
+                backup_path=backup_path,
+                batch_size=2,
+                key_prefix=key_prefix,
+                checkpoint_identity=_checkpoint_identity_for_plan(plan),
+            )
+        else:
+            key_slices = split_keys(keys, 2)
+            MultiWorkerBackupManifest.create(
+                backup_path,
+                index_name=index_name,
+                batch_size=2,
+                requested_workers=2,
+                key_slices=key_slices,
+                worker_backup_paths=build_worker_backup_paths(
+                    str(backup_dir), index_name, len(key_slices)
+                ),
+                key_prefix=key_prefix,
+                **_checkpoint_identity_for_plan(plan),
+            )
+            if checkpoint == "manifest_prepared_source_dropped":
+                source_index.delete(drop=False)
+
+        report = MigrationExecutor().apply(
+            plan, redis_url=redis_url, backup_dir=str(backup_dir)
+        )
+
+        assert report.result == "succeeded", report.validation.errors
+        for doc in docs:
+            assert client.exists(_key(old_prefix, doc["doc_id"])) == 0
+            _assert_vector_size(client, _key(new_prefix, doc["doc_id"]), 3 * 2)
+        if checkpoint == "backup_ready":
+            reloaded_phase = VectorBackup.load(backup_path).header.phase  # type: ignore[union-attr]
+        else:
+            manifest = MultiWorkerBackupManifest.load(backup_path)
+            assert manifest is not None
+            assert sorted(manifest.keys) == sorted(
+                _key(new_prefix, doc["doc_id"]) for doc in docs
+            )
+            reloaded_phase = manifest.phase
+        assert reloaded_phase == "validated"
+    finally:
+        _cleanup(redis_url, client, index_name, old_prefix, new_prefix)
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+def test_cli_apply_quantizes_and_writes_report_end_to_end(
+    redis_url, client, worker_id, tmp_path, monkeypatch, use_async
+):
+    uid = _uid(worker_id)
+    index_name = f"e2e_cli_apply_{uid}"
+    prefix = f"e2e_cli_apply:{uid}"
+    docs = _hash_docs()
+
+    source_index = SearchIndex.from_dict(
+        _hash_schema(index_name, prefix), redis_url=redis_url
+    )
+    source_index.create(overwrite=True)
+    source_index.load(docs, id_field="doc_id")
+
+    try:
+        plan = _create_plan(
+            redis_url,
+            tmp_path,
+            index_name,
+            {
+                "update_fields": [
+                    {"name": "embedding", "attrs": {"datatype": "float16"}}
+                ]
+            },
+        )
+        plan_path = tmp_path / "plan.yaml"
+        MigrationPlanner().write_plan(plan, str(plan_path))
+        report_path = tmp_path / "report.yaml"
+        argv = [
+            "rvl",
+            "migrate",
+            "apply",
+            "--plan",
+            str(plan_path),
+            "--backup-dir",
+            str(tmp_path / "backups"),
+            "--report-out",
+            str(report_path),
+            "--url",
+            redis_url,
+        ]
+        monkeypatch.setattr(sys, "argv", argv + (["--async"] if use_async else []))
+
+        Migrate.__new__(Migrate).apply()
+
+        report = yaml.safe_load(report_path.read_text())
+        assert report["result"] == "succeeded", report["validation"]
+        for doc in docs:
+            _assert_vector_size(client, _key(prefix, doc["doc_id"]), 3 * 2)
+    finally:
+        _cleanup(redis_url, client, index_name, prefix)
+
+
+@pytest.mark.parametrize("force", [True, False], ids=["force", "no_force"])
+def test_cli_rollback_partial_dump_backup_requires_force_end_to_end(
+    redis_url, client, worker_id, tmp_path, monkeypatch, force
+):
+    """A backup that crashed mid-dump holds only some originals. ``--force``
+    restores exactly those and leaves the other keys alone; without it the
+    backup is refused and nothing is written."""
+    uid = _uid(worker_id)
+    index_name = f"e2e_cli_rollback_{uid}"
+    prefix = f"e2e_cli_rollback:{uid}"
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    docs = _hash_docs(count=2)
+    keys = [_key(prefix, doc["doc_id"]) for doc in docs]
+    for key, doc in zip(keys, docs):
+        client.hset(key, mapping=doc)
+
+    try:
+        backup = VectorBackup.create(
+            path=_resolve_backup_path(str(backup_dir), index_name),
+            index_name=index_name,
+            fields={"embedding": {"source": "float32", "target": "float16", "dims": 3}},
+            batch_size=1,
+        )
+        backup.write_batch(0, [keys[0]], {keys[0]: {"embedding": docs[0]["embedding"]}})
+        assert backup.header.phase == "dump"
+        clobbered = b"\x00" * 6
+        for key in keys:
+            client.hset(key, "embedding", clobbered)
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "rvl",
+                "migrate",
+                "rollback",
+                "--backup-dir",
+                str(backup_dir),
+                "--index",
+                index_name,
+                "--url",
+                redis_url,
+            ]
+            + (["--force"] if force else []),
+        )
+        if force:
+            Migrate.__new__(Migrate).rollback()
+        else:
+            with pytest.raises(SystemExit) as exc_info:
+                Migrate.__new__(Migrate).rollback()
+            assert exc_info.value.code == 1
+
+        expected_first = docs[0]["embedding"] if force else clobbered
+        assert client.hget(keys[0], "embedding") == expected_first
+        assert client.hget(keys[1], "embedding") == clobbered
+    finally:
+        _delete_prefix(client, prefix)
