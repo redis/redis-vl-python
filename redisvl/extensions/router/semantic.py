@@ -446,16 +446,21 @@ class SemanticRouter(BaseModel):
         else:
             return f"{route_name}{sep}{reference_hash}"
 
-    @staticmethod
-    def _route_pattern(index: SearchIndex, route_name: str) -> str:
+    @classmethod
+    def _route_pattern(cls, index: SearchIndex, route_name: str) -> str:
         """Generate a search pattern for route references."""
-        sep = index.key_separator
-        # Normalize prefix to avoid double separators
-        prefix = index.prefix.rstrip(sep) if sep and index.prefix else index.prefix
-        if prefix:
-            return match_pattern(prefix, sep, route_name, sep)
-        else:
-            return match_pattern(route_name, sep)
+        return match_pattern(cls._route_ref_key(index, route_name, ""))
+
+    def _scan_route_reference_keys(self, route_name: str) -> list[str]:
+        prefix = self._route_ref_key(self._index, route_name, "")
+        pattern = self._route_pattern(self._index, route_name)
+        # A longer suffix contains another route name before the reference hash.
+        key_length = len(prefix) + len(hashify(""))
+        return [
+            key
+            for key in scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type]
+            if len(key) == key_length
+        ]
 
     def _add_routes(self, routes: list[Route]):
         """Add routes to the router and index.
@@ -1245,7 +1250,9 @@ class SemanticRouter(BaseModel):
         reference_ids: list[str] | None = None,
         keys: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Get references for an existing route route.
+        """Get references for an existing route.
+
+        Looking up references by route name alone matches the exact route name.
 
         Args:
             router_name (str): The name of the router.
@@ -1258,14 +1265,13 @@ class SemanticRouter(BaseModel):
         if reference_ids:
             queries = self._make_filter_queries(reference_ids)
         elif route_name:
-            if not keys:
-                pattern = self._route_pattern(self._index, route_name)
-                keys = scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type,assignment]
-
+            scanned_keys = [] if keys else self._scan_route_reference_keys(route_name)
             sep = self._index.key_separator
             queries = self._make_filter_queries(
-                [key.split(sep)[-1] for key in convert_bytes(keys)]
+                [key.split(sep)[-1] for key in convert_bytes(keys or scanned_keys)]
             )
+            for query, key in zip(queries, scanned_keys):
+                query.limit_ids(key)
         else:
             raise ValueError(
                 "Must provide a route name, reference ids, or keys to get references"
@@ -1281,7 +1287,9 @@ class SemanticRouter(BaseModel):
         reference_ids: list[str] | None = None,
         keys: list[str] | None = None,
     ) -> int:
-        """Get references for an existing semantic router route.
+        """Delete references from an existing semantic router route.
+
+        Deleting references by route name alone matches the exact route name.
 
         Args:
             router_name Optional(str): The name of the router.
@@ -1318,8 +1326,7 @@ class SemanticRouter(BaseModel):
             res = self._index.batch_query(queries)
             keys = [r[0]["id"] for r in res if len(r) > 0]
         elif not keys:
-            pattern = self._route_pattern(self._index, route_name)
-            keys = scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type,assignment]
+            keys = self._scan_route_reference_keys(route_name)
 
         if not keys:
             raise ValueError(f"No references found for route {route_name}")
