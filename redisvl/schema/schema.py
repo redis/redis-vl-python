@@ -165,18 +165,20 @@ class IndexSchema(BaseModel):
         """
         Parse raw field inputs derived from YAML or dict.
 
-        Validates and sets the 'path' attribute for fields when using JSON storage type.
+        Validates and sets the 'path' attribute for fields. For JSON storage it
+        is a JSONPath, defaulting to ``$.<name>``. For HASH storage it is the
+        hash field to read when that differs from the field name (``path AS
+        name`` in FT.CREATE); a JSONPath there is ignored.
         """
         # Create field from inputs
         field = FieldFactory.create_field(**field_inputs)
         # Handle field path and storage type
         if storage_type == StorageType.JSON:
             field.path = field.path if field.path else f"$.{field.name}"
-        else:
-            if field.path is not None:
-                logger.warning(
-                    f"Path attribute for field '{field.name}' will be ignored for HASH storage type."
-                )
+        elif field.path is not None and field.path.startswith("$"):
+            logger.warning(
+                f"Path attribute for field '{field.name}' will be ignored for HASH storage type."
+            )
             field.path = None
         return field
 

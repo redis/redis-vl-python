@@ -410,6 +410,16 @@ When using JSON storage, use the `path` attribute to index nested fields:
 
 The `name` becomes the field's alias in queries, while `path` specifies where to find the data.
 
+With hash storage, `path` names the hash field to read when it differs from the name queries use. This indexes the hash field `sku` as `sku_text` (`sku AS sku_text` in `FT.CREATE`):
+
+```yaml
+- name: sku_text
+  type: text
+  path: sku
+```
+
+On hash storage a `path` that starts with `$` is a JSONPath, so it is ignored with a warning.
+
 ## Complete Example
 
 ```yaml

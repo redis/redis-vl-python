@@ -581,6 +581,21 @@ class MigrationPlanner:
         }
         reverse_rename_map = {v: k for k, v in classify_rename_map.items()}
 
+        # Document migration reads and writes hash fields by field name, but an
+        # aliased hash field (``path AS name``) stores its data under its path.
+        aliased_hash_fields = (
+            {name for name, field in source_fields.items() if field.get("path")}
+            if source_dict["index"].get("storage_type") == "hash"
+            else set()
+        )
+        for old_name in classify_rename_map:
+            if old_name in aliased_hash_fields:
+                blocked_reasons.append(
+                    f"Renaming field '{old_name}' requires document migration, which "
+                    f"does not yet support aliased hash fields (indexed from hash "
+                    f"field '{source_fields[old_name]['path']}')."
+                )
+
         for field_update in changes.update_fields:
             # Resolve through renames: update_fields may use old or new name
             if field_update.name in classify_rename_map:
@@ -614,6 +629,19 @@ class MigrationPlanner:
             if source_path != target_path:
                 blocked_reasons.append(
                     f"Changing field '{field_update.name}' path from {source_path} to {target_path} is not supported by drop_recreate."
+                )
+                continue
+
+            if (
+                source_name in aliased_hash_fields
+                and target_type == "vector"
+                and source_field.get("attrs", {}).get("datatype")
+                != target_field.get("attrs", {}).get("datatype")
+            ):
+                blocked_reasons.append(
+                    f"Changing the datatype of vector field '{field_update.name}' "
+                    "requires document migration, which does not yet support "
+                    f"aliased hash fields (indexed from hash field '{source_path}')."
                 )
                 continue
 

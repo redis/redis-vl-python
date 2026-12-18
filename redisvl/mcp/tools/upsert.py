@@ -208,6 +208,10 @@ def _validation_schema_for_record(
     ):
         schema = index.schema.model_copy(deep=True)
         schema.index.storage_type = StorageType.JSON
+        # Records name fields as queries do, so read every field by name, not
+        # by an aliased hash field's path.
+        for field in schema.fields.values():
+            field.path = None
         return schema
     return index.schema
 
@@ -224,6 +228,18 @@ def _validate_record(
         ),
         record,
     )
+
+
+def _stored_field_name(index: Any, name: str | None) -> str | None:
+    """Return the key an aliased hash field is stored under after preparation."""
+    field = index.schema.fields.get(name) if name is not None else None
+    if (
+        field is not None
+        and field.path
+        and (index.schema.index.storage_type == StorageType.HASH)
+    ):
+        return field.path
+    return name
 
 
 def _prepare_record_for_storage(
@@ -247,6 +263,11 @@ def _prepare_record_for_storage(
             prepared[vector_field_name],
             _vector_dtype(rt),
         )
+    # Records name fields as queries do; an aliased hash field (``path AS
+    # name``) is stored under its hash field, or the index never sees it.
+    for name, field in index.schema.fields.items():
+        if field.path and name in prepared and field.path not in prepared:
+            prepared[field.path] = prepared.pop(name)
     # Run the storage's own encodability check now, before load, so a value a
     # hash cannot hold is the caller's invalid_request rather than a TypeError
     # that load raises while it builds the write pipeline.
@@ -354,7 +375,9 @@ async def upsert_records(
         try:
             keys = await server.run_guarded(
                 "upsert-records",
-                index_obj.load(loadable_records, id_field=id_field),
+                index_obj.load(
+                    loadable_records, id_field=_stored_field_name(index_obj, id_field)
+                ),
                 timeout_seconds=runtime.request_timeout_seconds,
             )
         except Exception as exc:

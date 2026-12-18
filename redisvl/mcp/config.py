@@ -501,6 +501,7 @@ class MCPIndexBindingConfig(BaseModel):
         """
         from redisvl.redis.connection import (
             convert_index_info_to_schema,
+            index_field_identity,
             normalize_index_definition,
             normalize_index_fields,
         )
@@ -515,20 +516,11 @@ class MCPIndexBindingConfig(BaseModel):
         definition = normalize_index_definition(index_info)
         storage_type = definition["key_type"].lower()
         for raw_field in normalize_index_fields(index_info):
-            name = (
-                raw_field["identifier"]
-                if storage_type == "hash"
-                else raw_field["attribute"]
-            )
-            if name in discovered_fields:
+            field = index_field_identity(raw_field, storage_type)
+            # Unsupported types stay out, as convert_index_info_to_schema
+            # already warned.
+            if field is None or field["name"] in discovered_fields:
                 continue
-
-            field = {
-                "name": name,
-                "type": str(raw_field["type"]).lower(),
-            }
-            if storage_type == "json":
-                field["path"] = raw_field["identifier"]
 
             # Keep discovered field identity even when FT.INFO omitted attrs.
             schema_dict.setdefault("fields", []).append(field)

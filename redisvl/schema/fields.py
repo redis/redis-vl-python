@@ -386,7 +386,9 @@ class BaseField(BaseModel):
     type: str
     """Field type"""
     path: str | None = None
-    """Field path (within JSON object)"""
+    """Where the field's value is stored. For JSON storage, a JSONPath
+    (default ``$.<name>``). For hash storage, the hash field to read when it
+    differs from ``name``; a ``$`` path is ignored there."""
     attrs: BaseFieldAttributes | BaseVectorFieldAttributes | None = None
     """Specified field attributes"""
 
