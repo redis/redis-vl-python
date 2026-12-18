@@ -334,6 +334,27 @@ class TestSQLQueryProtocol:
         assert resp2_rows
         assert sorted(resp3_rows, key=repr) == sorted(resp2_rows, key=repr)
 
+    def test_score_type_differs_by_protocol(self, sql_index, redis_url):
+        """A score() column is a float on RESP3 and a string on RESP2."""
+        sql_query = SQLQuery(
+            f"SELECT title, score() AS s FROM {sql_index.name} "
+            "WHERE fulltext(title, 'laptop')"
+        )
+        with Redis.from_url(redis_url, protocol=3) as resp3_client:
+            resp3_index = SearchIndex(sql_index.schema, redis_client=resp3_client)
+            resp3_rows = resp3_index.query(sql_query)
+
+        resp2_rows = sql_index.query(sql_query)
+
+        assert resp2_rows
+        assert all(isinstance(row["s"], float) for row in resp3_rows)
+        assert all(isinstance(row["s"], str) for row in resp2_rows)
+
+        def normalised(rows):
+            return sorted((row["title"], float(row["s"])) for row in rows)
+
+        assert normalised(resp3_rows) == normalised(resp2_rows)
+
 
 class TestSQLQueryWhere:
     """Tests for SQL WHERE clause filtering."""
