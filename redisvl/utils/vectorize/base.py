@@ -1,5 +1,6 @@
 import io
 import logging
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Callable
@@ -40,6 +41,94 @@ def image_to_png(image: "Image") -> bytes:
     return buffer.getvalue()
 
 
+@dataclass(frozen=True)
+class MultimodalInput:
+    """One input made of ordered text and image parts, embedded as one vector.
+
+    A ``MultimodalInput`` is a single item: pass it wherever one item goes,
+    to ``embed()`` and ``aembed()``, or as an element of ``embed_many()`` and
+    ``aembed_many()`` alongside plain items. Only vectorizers whose
+    ``supports_multimodal_input`` is ``True`` accept it; the others raise
+    ``TypeError``.
+
+    Part order is meaningful: it changes both the embedding and the cache key.
+    Instances compare equal when their parts do, and are not hashable, because
+    PIL images are not.
+
+    .. code-block:: python
+
+        from PIL import Image
+        from redisvl.utils.vectorize import MultimodalInput, VoyageAIVectorizer
+
+        vectorizer = VoyageAIVectorizer(model="voyage-multimodal-3.5")
+        image = Image.open("banana.jpg")
+
+        # One vector for the caption and the image together
+        embedding = vectorizer.embed(MultimodalInput(["A ripe banana", image]))
+
+        # Mixed freely with plain items, one vector per item
+        embeddings = vectorizer.embed_many(
+            [MultimodalInput(["A ripe banana", image]), "plain text", image]
+        )
+
+    Args:
+        parts: A non-empty list or tuple of non-empty ``str`` and
+            ``PIL.Image.Image`` values. It is stored as a tuple.
+
+    Raises:
+        TypeError: If ``parts`` is not a list or tuple, or a part is an empty
+            string or any type other than ``str`` and ``PIL.Image.Image``.
+        ValueError: If ``parts`` is empty.
+    """
+
+    parts: tuple[Any, ...]
+
+    # Unhashable whatever the parts are, rather than only when an image is
+    # among them. An explicit None stops dataclass from generating __hash__.
+    __hash__ = None  # type: ignore[assignment]
+
+    def __post_init__(self):
+        if not isinstance(self.parts, (list, tuple)):
+            raise TypeError(
+                "MultimodalInput parts must be a list or tuple, "
+                f"not {type(self.parts).__name__}."
+            )
+        if not self.parts:
+            raise ValueError("MultimodalInput needs at least one part.")
+        for part in self.parts:
+            if isinstance(part, str):
+                if not part:
+                    raise TypeError("MultimodalInput text parts must not be empty.")
+            elif not (_PILLOW_INSTALLED and isinstance(part, Image)):
+                raise TypeError(
+                    "MultimodalInput parts must be str or PIL.Image.Image, "
+                    f"not {type(part).__name__}."
+                )
+        object.__setattr__(self, "parts", tuple(self.parts))
+
+
+# Format marker for MultimodalInput cache keys. Change it if the layout below
+# ever changes, so old keys can't collide with new ones.
+_MULTIMODAL_CACHE_MARKER = b"redisvl:multimodal:v1\x00"
+
+
+def _multimodal_to_bytes(item: MultimodalInput) -> bytes:
+    """Serialise a MultimodalInput to deterministic bytes for its cache key.
+
+    The marker is followed by each part in order as a one-byte type tag
+    (``T`` for text, ``I`` for image), an 8-byte big-endian payload length
+    and the payload: UTF-8 for text, PNG bytes for images.
+    """
+    chunks = [_MULTIMODAL_CACHE_MARKER]
+    for part in item.parts:
+        if isinstance(part, str):
+            tag, payload = b"T", part.encode("utf-8")
+        else:
+            tag, payload = b"I", image_to_png(part)
+        chunks += [tag, len(payload).to_bytes(8, "big"), payload]
+    return b"".join(chunks)
+
+
 class Vectorizers(Enum):
     azure_openai = "azure_openai"
     openai = "openai"
@@ -75,6 +164,22 @@ class BaseVectorizer(BaseModel):
     def type(self) -> str:
         """Return the type of vectorizer."""
         return "base"
+
+    @property
+    def supports_multimodal_input(self) -> bool:
+        """Whether this vectorizer can embed a
+        :class:`~redisvl.utils.vectorize.base.MultimodalInput`."""
+        return False
+
+    def _check_multimodal_input(self, contents: list[Any]) -> None:
+        """Refuse MultimodalInput items if this vectorizer can't embed them."""
+        if not self.supports_multimodal_input and any(
+            isinstance(item, MultimodalInput) for item in contents
+        ):
+            raise TypeError(
+                f"{type(self).__name__} with model {self.model!r} does not "
+                "support MultimodalInput."
+            )
 
     @field_validator("dtype")
     @classmethod
@@ -122,6 +227,7 @@ class BaseVectorizer(BaseModel):
         # Apply preprocessing if provided
         if preprocess is not None:
             content = preprocess(content)
+        self._check_multimodal_input([content])
 
         with _telemetry.embeddings(self) as call:
             # Check cache if available and not skipped
@@ -199,6 +305,7 @@ class BaseVectorizer(BaseModel):
             processed_contents = [preprocess(item) for item in contents]
         else:
             processed_contents = contents
+        self._check_multimodal_input(processed_contents)
 
         with _telemetry.embeddings(self) as call:
             # Get cached embeddings and identify misses
@@ -263,6 +370,7 @@ class BaseVectorizer(BaseModel):
         # Apply preprocessing if provided
         if preprocess is not None:
             content = preprocess(content)
+        self._check_multimodal_input([content])
 
         with _telemetry.embeddings(self) as call:
             # Check cache if available and not skipped
@@ -346,6 +454,7 @@ class BaseVectorizer(BaseModel):
             processed_contents = [preprocess(item) for item in contents]
         else:
             processed_contents = contents
+        self._check_multimodal_input(processed_contents)
 
         with _telemetry.embeddings(self) as call:
             # Get cached embeddings and identify misses
@@ -606,6 +715,8 @@ class BaseVectorizer(BaseModel):
             return content.read_bytes()
         elif _PILLOW_INSTALLED and isinstance(content, Image):
             return image_to_png(content)
+        elif isinstance(content, MultimodalInput):
+            return _multimodal_to_bytes(content)
 
         raise NotImplementedError(
             f"Content type {type(content)} is not supported for caching."

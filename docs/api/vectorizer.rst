@@ -148,6 +148,22 @@ VoyageAIVectorizer
    :members:
 
 
+MultimodalInput
+===============
+
+.. _multimodalinput_api:
+
+.. currentmodule:: redisvl.utils.vectorize.base
+
+``VoyageAIVectorizer`` accepts ``MultimodalInput`` with multimodal models
+(``voyage-multimodal-*``). Every other vectorizer, and Voyage's text and
+contextualized models, raise ``TypeError`` for it; a vectorizer's
+``supports_multimodal_input`` property reports this at runtime.
+
+.. autoclass:: MultimodalInput
+   :members:
+
+
 MistralAITextVectorizer
 ========================
 

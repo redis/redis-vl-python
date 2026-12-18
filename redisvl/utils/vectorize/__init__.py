@@ -1,5 +1,5 @@
 from redisvl.extensions.cache.embeddings import EmbeddingsCache
-from redisvl.utils.vectorize.base import BaseVectorizer, Vectorizers
+from redisvl.utils.vectorize.base import BaseVectorizer, MultimodalInput, Vectorizers
 from redisvl.utils.vectorize.bedrock import BedrockVectorizer
 from redisvl.utils.vectorize.custom import CustomVectorizer
 from redisvl.utils.vectorize.googlegenai import GoogleGenAIVectorizer
@@ -18,6 +18,7 @@ from redisvl.utils.vectorize.voyageai import VoyageAIVectorizer
 
 __all__ = [
     "BaseVectorizer",
+    "MultimodalInput",
     "CohereTextVectorizer",
     "HFTextVectorizer",
     "OpenAITextVectorizer",
