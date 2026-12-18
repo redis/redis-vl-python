@@ -158,17 +158,33 @@ async def test_search_records_rejects_blank_query():
 
 
 @pytest.mark.asyncio
-async def test_search_records_rejects_invalid_limit_and_offset():
+@pytest.mark.parametrize(
+    ("request_kwargs", "message"),
+    [
+        ({"limit": 0}, "limit must be greater than 0"),
+        # FakeServer's runtime caps limit at 5.
+        ({"limit": 6}, "limit must be less than or equal to 5"),
+        ({"offset": -1}, "offset must be greater than or equal to 0"),
+        ({"return_fields": "content"}, "return_fields must be a list"),
+        # An empty list is not "no projection": it reaches Redis as an absent
+        # RETURN clause, which returns every field, the vector included.
+        ({"return_fields": []}, "return_fields must not be empty"),
+        ({"return_fields": ["content", 1]}, "must contain non-empty strings"),
+        ({"return_fields": [""]}, "must contain non-empty strings"),
+        ({"return_fields": ["missing"]}, "Unknown return field 'missing'"),
+        ({"return_fields": ["embedding"]}, "cannot be returned"),
+    ],
+)
+async def test_search_records_rejects_invalid_request_arguments(
+    request_kwargs, message
+):
     server = FakeServer()
 
-    with pytest.raises(RedisVLMCPError) as limit_exc:
-        await search_records(server, query="science", limit=0)
+    with pytest.raises(RedisVLMCPError, match=message) as exc_info:
+        await search_records(server, query="science", **request_kwargs)
 
-    with pytest.raises(RedisVLMCPError) as offset_exc:
-        await search_records(server, query="science", offset=-1)
-
-    assert limit_exc.value.code == MCPErrorCode.INVALID_REQUEST
-    assert offset_exc.value.code == MCPErrorCode.INVALID_REQUEST
+    assert exc_info.value.code == MCPErrorCode.INVALID_REQUEST
+    assert server.index.query_calls == []
 
 
 @pytest.mark.asyncio
@@ -205,34 +221,6 @@ async def test_search_records_allows_result_window_boundary_and_default_limit(
     await search_records(server, query="science", offset=2)
 
     assert built_queries[0]["num_results"] == 4
-
-
-@pytest.mark.asyncio
-async def test_search_records_rejects_unknown_or_vector_return_fields():
-    server = FakeServer()
-
-    with pytest.raises(RedisVLMCPError) as unknown_exc:
-        await search_records(server, query="science", return_fields=["missing"])
-
-    with pytest.raises(RedisVLMCPError) as vector_exc:
-        await search_records(server, query="science", return_fields=["embedding"])
-
-    assert unknown_exc.value.code == MCPErrorCode.INVALID_REQUEST
-    assert vector_exc.value.code == MCPErrorCode.INVALID_REQUEST
-
-
-@pytest.mark.asyncio
-async def test_search_records_rejects_an_empty_return_fields_list():
-    server = FakeServer()
-
-    # An empty list is not "no projection" -- it reaches Redis as an absent
-    # RETURN clause, which widens the response to every field including the
-    # vector. Rejecting it keeps `[]` from quietly meaning the opposite of what
-    # it reads like.
-    with pytest.raises(RedisVLMCPError, match="return_fields must not be empty") as exc:
-        await search_records(server, query="science", return_fields=[])
-
-    assert exc.value.code == MCPErrorCode.INVALID_REQUEST
 
 
 @pytest.mark.asyncio

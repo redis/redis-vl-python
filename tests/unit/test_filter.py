@@ -180,6 +180,15 @@ def test_tag_wildcard_combined_with_exact_match():
     assert "@status:{active\\*}" in str(complex_filter)  # asterisk escaped
 
 
+@pytest.mark.parametrize("compare", [operator.eq, operator.ne])
+@pytest.mark.parametrize("field_type", [Tag, Text, Geo])
+def test_comparing_a_field_to_a_field_raises(field_type, compare):
+    # `==` and `!=` build filters, so a field compared to a field is a mistaken
+    # equality check and must fail rather than return a filter.
+    with pytest.raises(ValueError, match="Use .equals"):
+        compare(field_type("a"), field_type("b"))
+
+
 @pytest.mark.parametrize(
     "operation, value, expected",
     [
