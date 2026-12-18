@@ -2,6 +2,7 @@ from typing import Any
 
 from redis import Redis
 
+from redisvl.extensions._namespace import warn_if_legacy_index
 from redisvl.extensions.constants import (
     CONTENT_FIELD_NAME,
     EXTERNAL_INDEX_DROP_CONFLICT,
@@ -83,11 +84,14 @@ class MessageHistory(BaseMessageHistory):
         self._create_index = create_index
         self._aindex: AsyncSearchIndex | None = None
         if create_index:
-            self._index.create(overwrite=False)
+            if self._index.exists():
+                warn_if_legacy_index(self._index)
+            else:
+                self._index.create(overwrite=False)
         else:
             logger.debug(
                 f"create_index=False: assuming index {name!r} exists over prefix "
-                f"{prefix!r}."
+                f"{schema.index.prefix!r}."
             )
 
         self._default_session_filter = Tag(SESSION_FIELD_NAME) == self._session_tag

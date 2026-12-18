@@ -146,7 +146,13 @@ def test_semantic_router_repr_single_route():
 @pytest.fixture()
 def patched_message_history():
     """Patch SearchIndex.create so MessageHistory init doesn't need Redis."""
-    with patch("redisvl.extensions.message_history.message_history.SearchIndex.create"):
+    with (
+        patch(
+            "redisvl.extensions.message_history.message_history.SearchIndex.exists",
+            return_value=False,
+        ),
+        patch("redisvl.extensions.message_history.message_history.SearchIndex.create"),
+    ):
         yield
 
 

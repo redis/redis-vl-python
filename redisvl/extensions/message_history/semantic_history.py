@@ -3,6 +3,7 @@ from warnings import warn
 
 from redis import Redis
 
+from redisvl.extensions._namespace import check_existing_index
 from redisvl.extensions.constants import (
     CONTENT_FIELD_NAME,
     CREATE_INDEX_OVERWRITE_CONFLICT,
@@ -167,19 +168,12 @@ class SemanticMessageHistory(BaseMessageHistory):
         self._create_index = create_index
         if create_index:
             if not overwrite and self._index.exists():
-                existing_index = SearchIndex.from_existing(
-                    name, redis_client=self._index._redis_client
-                )
-                if existing_index.schema.to_dict() != self._index.schema.to_dict():
-                    raise ValueError(
-                        f"Existing index {name} schema does not match the user provided schema for the semantic message history. "
-                        "If you wish to overwrite the index schema, set overwrite=True during initialization."
-                    )
+                check_existing_index(self._index, "semantic message history")
             self._index.create(overwrite=overwrite, drop=False)
         else:
             logger.debug(
                 f"create_index=False: assuming index {name!r} exists over prefix "
-                f"{prefix!r} with {vectorizer.dims} vector dimensions. Its schema "
+                f"{schema.index.prefix!r} with {vectorizer.dims} vector dimensions. Its schema "
                 "is not verified."
             )
 

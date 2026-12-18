@@ -4,6 +4,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from redisvl.extensions._namespace import extension_prefix
 from redisvl.extensions.constants import ROUTE_VECTOR_FIELD_NAME
 from redisvl.schema import IndexSchema
 
@@ -104,7 +105,7 @@ class SemanticRouterIndexSchema(IndexSchema):
             SemanticRouterIndexSchema: The constructed index schema.
         """
         return cls(
-            index={"name": name, "prefix": name},  # type: ignore
+            index={"name": name, "prefix": extension_prefix(name)},  # type: ignore
             fields=[  # type: ignore
                 {"name": "reference_id", "type": "tag"},
                 {"name": "route_name", "type": "tag"},

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn, Self
@@ -10,6 +11,7 @@ from redis.commands.search.aggregation import AggregateRequest, AggregateResult,
 from redis.exceptions import NoPermissionError, ReadOnlyError, ResponseError
 
 from redisvl.exceptions import PartialDeletionError
+from redisvl.extensions._namespace import check_existing_index
 from redisvl.extensions.constants import (
     CREATE_INDEX_OVERWRITE_CONFLICT,
     EXTERNAL_INDEX_DROP_CONFLICT,
@@ -41,6 +43,10 @@ from redisvl.utils.vectorize.base import BaseVectorizer
 from redisvl.utils.vectorize.text.huggingface import HFTextVectorizer
 
 logger = get_logger(__name__)
+
+# A reference key ends in hashify(reference): a SHA-256 hex digest.
+_REFERENCE_HASH = re.compile(r"[0-9a-f]{64}")
+_REFERENCE_FIELDS = ["reference_id", "route_name", "reference"]
 
 # Used only when the caller passes no vectorizer, which is deprecated. It stays
 # at the model existing data was written with until the fallback is removed.
@@ -299,14 +305,7 @@ class SemanticRouter(BaseModel):
         # Check for existing router index
         existed = self._index.exists()
         if not overwrite and existed:
-            existing_index = SearchIndex.from_existing(
-                self.name, redis_client=self._index._redis_client
-            )
-            if existing_index.schema.to_dict() != self._index.schema.to_dict():
-                raise ValueError(
-                    f"Existing index {self.name} schema does not match the user provided schema for the semantic router. "
-                    "If you wish to overwrite the index schema, set overwrite=True during initialization."
-                )
+            check_existing_index(self._index, "semantic router")
         self._index.create(overwrite=overwrite, drop=False)
 
         if not existed or overwrite:
@@ -456,6 +455,22 @@ class SemanticRouter(BaseModel):
             return match_pattern(prefix, sep, route_name, sep)
         else:
             return match_pattern(route_name, sep)
+
+    def _route_reference_keys(self, route_name: str) -> list[str]:
+        """Return the keys of exactly the references stored for ``route_name``.
+
+        The scan pattern for ``billing`` also matches the references of a route
+        named ``billing:refunds``, and the keys of a router whose name nests
+        under this one (its ``route_config`` among them), so a key is kept only
+        when the rest of it is a reference hash.
+        """
+        base = self._route_ref_key(self._index, route_name, "")
+        pattern = self._route_pattern(self._index, route_name)
+        return [
+            key
+            for key in scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type]
+            if _REFERENCE_HASH.fullmatch(key[len(base) :])
+        ]
 
     def _add_routes(self, routes: list[Route]):
         """Add routes to the router and index.
@@ -1232,10 +1247,7 @@ class SemanticRouter(BaseModel):
                     "reference ids must be non-empty strings; received an empty id"
                 )
             fe = Tag("reference_id") == id
-            fq = FilterQuery(
-                return_fields=["reference_id", "route_name", "reference"],
-                filter_expression=fe,
-            )
+            fq = FilterQuery(return_fields=_REFERENCE_FIELDS, filter_expression=fe)
             queries.append(fq)
 
         return queries
@@ -1246,27 +1258,39 @@ class SemanticRouter(BaseModel):
         reference_ids: list[str] | None = None,
         keys: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Get references for an existing route route.
+        """Get the stored references of a route, by route name, ids or keys.
 
         Args:
-            router_name (str): The name of the router.
-            references (Union[str, List[str]]): The reference or list of references to add.
+            route_name (str): Selects exactly the references of this route: a
+                route named ``billing:refunds`` is not part of ``billing``.
+            reference_ids (Optional[List[str]]): Reference ids to look up. Two
+                routes holding the same reference text share an id, so prefer
+                ``route_name`` or ``keys`` when routes may overlap.
+            keys (Optional[List[str]]): Full reference keys
+                (``<router>:<route>:<reference_hash>``), with or without
+                ``route_name``.
 
         Returns:
-            List[Dict[str, Any]]]: Reference objects stored
+            List[Dict[str, Any]]: The stored references found, which is empty
+            when nothing matches.
+
+        Raises:
+            ValueError: If none of ``route_name``, ``reference_ids`` or ``keys``
+                is given.
         """
 
         if reference_ids:
             queries = self._make_filter_queries(reference_ids)
-        elif route_name:
+        elif route_name or keys:
             if not keys:
-                pattern = self._route_pattern(self._index, route_name)
-                keys = scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type,assignment]
-
-            sep = self._index.key_separator
-            queries = self._make_filter_queries(
-                [key.split(sep)[-1] for key in convert_bytes(keys)]
-            )
+                keys = self._route_reference_keys(route_name)
+            # Two routes holding the same reference text share a reference id,
+            # so each query is pinned to its own key rather than run by id.
+            queries = []
+            for key in convert_bytes(list(keys)):
+                query = FilterQuery(return_fields=_REFERENCE_FIELDS)
+                query.limit_ids(key)
+                queries.append(query)
         else:
             raise ValueError(
                 "Must provide a route name, reference ids, or keys to get references"
@@ -1282,12 +1306,14 @@ class SemanticRouter(BaseModel):
         reference_ids: list[str] | None = None,
         keys: list[str] | None = None,
     ) -> int:
-        """Get references for an existing semantic router route.
+        """Delete references from a route, by route name, ids or keys.
 
         Args:
-            router_name Optional(str): The name of the router.
-            reference_ids Optional(List[str]]): The reference or list of references to delete.
-            keys Optional(List[str]]): List of fully qualified keys (prefix:router:reference_id) to delete.
+            route_name (str): Deletes exactly the references of this route: a
+                route named ``billing:refunds`` is not part of ``billing``.
+            reference_ids (Optional[List[str]]): Reference ids to delete.
+            keys (Optional[List[str]]): Full reference keys
+                (``<router>:<route>:<reference_hash>``) to delete.
 
         Returns:
             int: Number of objects deleted
@@ -1319,8 +1345,7 @@ class SemanticRouter(BaseModel):
             res = self._index.batch_query(queries)
             keys = [r[0]["id"] for r in res if len(r) > 0]
         elif not keys:
-            pattern = self._route_pattern(self._index, route_name)
-            keys = scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type,assignment]
+            keys = self._route_reference_keys(route_name)
 
         if not keys:
             raise ValueError(f"No references found for route {route_name}")
