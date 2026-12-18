@@ -4,7 +4,7 @@ import pathlib
 import pytest
 
 from redisvl.schema.fields import CompressionType, TagField, TextField
-from redisvl.schema.schema import IndexSchema, StorageType
+from redisvl.schema.schema import IndexInfo, IndexSchema, StorageType
 
 
 def get_base_path():
@@ -346,3 +346,18 @@ def test_svs_vamana_compression_yaml_round_trip(tmp_path, member):
     # Lower-case input is normalized; pin the canonical FT.CREATE argument
     args = loaded_schema.fields["vector"].as_redis_field().args
     assert args[args.index("COMPRESSION") + 1] == member.value
+
+
+@pytest.mark.parametrize(
+    "option, value, stored",
+    [
+        ("language", "English", None),
+        ("language", "French", "french"),
+        ("score", 1.0, None),
+        ("index_all", False, None),
+    ],
+)
+def test_index_info_stores_options_as_ft_info_reports_them(option, value, stored):
+    # FT.INFO lowercases the language and omits it when English, and reports a
+    # default score or INDEXALL the same whether or not it was set.
+    assert getattr(IndexInfo(name="idx", **{option: value}), option) == stored

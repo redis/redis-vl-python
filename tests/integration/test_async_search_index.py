@@ -116,6 +116,46 @@ async def test_search_index_from_existing_url(async_index, redis_url):
     assert async_index2.schema == async_index.schema
 
 
+# Every FT.CREATE index option IndexInfo models, each set away from its default.
+INDEX_OPTIONS = {
+    "filter": '@title != ""',
+    "language": "french",
+    "language_field": "lang",
+    "score": 0.5,
+    "score_field": "doc_score",
+    "index_all": True,
+}
+
+
+@pytest.mark.asyncio
+async def test_search_index_from_existing_preserves_index_options(
+    async_client, redis_test_name
+):
+    schema = IndexSchema.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("index_options"),
+                "prefix": redis_test_name("index_options"),
+                **INDEX_OPTIONS,
+            },
+            "fields": [{"name": "title", "type": "text"}],
+        }
+    )
+    index = AsyncSearchIndex(schema, redis_client=async_client)
+    await index.create(overwrite=True, drop=True)
+    try:
+        reconstructed = await AsyncSearchIndex.from_existing(
+            index.name, redis_client=async_client
+        )
+        restored = {
+            key: getattr(reconstructed.schema.index, key, None) for key in INDEX_OPTIONS
+        }
+        assert restored == INDEX_OPTIONS
+        assert reconstructed.schema == index.schema
+    finally:
+        await index.delete(drop=True)
+
+
 @pytest.mark.asyncio
 async def test_search_index_from_existing_complex(async_client, redis_test_name):
     schema = {

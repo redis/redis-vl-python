@@ -72,6 +72,40 @@ For detailed information about stopwords configuration and best practices, see t
 Advanced Queries user guide (``docs/user_guide/11_advanced_queries.ipynb``).
 
 
+Other Index-Level Options
+=========================
+
+:class:`IndexInfo` also carries these ``FT.CREATE`` options. Each defaults to
+``None``, which leaves the option out and keeps the Redis default.
+
+- ``filter``: an aggregation expression a document must satisfy to be indexed (``FILTER``)
+- ``language`` and ``language_field``: the default stemming language, and a field holding each document's language (``LANGUAGE``, ``LANGUAGE_FIELD``)
+- ``score`` and ``score_field``: the default document score between 0 and 1, and a field holding each document's score (``SCORE``, ``SCORE_FIELD``)
+- ``index_all``: ``True`` sends ``INDEXALL ENABLE`` (Redis 8.0 or later), which keeps a list of live document IDs for wildcard queries
+
+An option set to its Redis default (``language="english"``, ``score=1.0``,
+``index_all=False``) is stored as ``None``, and ``language`` is stored in lower
+case, as ``FT.INFO`` reports it.
+
+:meth:`SearchIndex.from_existing` reads these options back from ``FT.INFO``, so
+recreating an index from the returned schema keeps them.
+
+.. code-block:: python
+
+    schema = IndexSchema.from_dict({
+        "index": {
+            "name": "active-docs",
+            "prefix": "doc",
+            "filter": '@status == "active"',
+            "language": "french",
+        },
+        "fields": [
+            {"name": "status", "type": "tag"},
+            {"name": "body", "type": "text"},
+        ]
+    })
+
+
 Defining Fields
 ===============
 

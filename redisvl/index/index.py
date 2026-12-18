@@ -136,6 +136,26 @@ def _sql_executor_cache_key(sql_redis_options: dict[str, Any]) -> str:
     return json.dumps(sql_redis_options, sort_keys=True, default=repr)
 
 
+def _index_definition(schema: IndexSchema, index_type: Any) -> IndexDefinition:
+    """Build the FT.CREATE index definition from the schema's index options."""
+    info = schema.index
+    prefix_list = info.prefix if isinstance(info.prefix, list) else [info.prefix]
+    definition = IndexDefinition(
+        prefix=prefix_list,
+        filter=info.filter,
+        language_field=info.language_field,
+        language=info.language,
+        score_field=info.score_field,
+        score=info.score,
+        index_type=index_type,
+    )
+    if info.index_all:
+        # redis-py's IndexDefinition has no INDEXALL argument, and FT.CREATE
+        # accepts it anywhere before SCHEMA.
+        definition.args += ["INDEXALL", "ENABLE"]
+    return definition
+
+
 def _close_owned_sync_client(client: SyncRedisClient) -> None:
     """weakref.finalize callback that closes an index-owned sync client.
 
@@ -1277,12 +1297,7 @@ class SearchIndex(BaseSearchIndex):
             self.delete(drop=drop)
 
         try:
-            # Prefix can be a string or list of strings
-            prefix = self.schema.index.prefix
-            prefix_list = prefix if isinstance(prefix, list) else [prefix]
-            definition = IndexDefinition(
-                prefix=prefix_list, index_type=self._storage.type
-            )
+            definition = _index_definition(self.schema, self._storage.type)
             # Extract stopwords from schema
             stopwords = self.schema.index.stopwords
 
@@ -2791,12 +2806,7 @@ class AsyncSearchIndex(BaseSearchIndex):
             await self.delete(drop)
 
         try:
-            # Prefix can be a string or list of strings
-            prefix = self.schema.index.prefix
-            prefix_list = prefix if isinstance(prefix, list) else [prefix]
-            definition = IndexDefinition(
-                prefix=prefix_list, index_type=self._storage.type
-            )
+            definition = _index_definition(self.schema, self._storage.type)
             # Extract stopwords from schema
             stopwords = self.schema.index.stopwords
 

@@ -555,6 +555,31 @@ def normalize_index_fields(index_info: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _index_options_from_definition(
+    index_definition: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the FT.CREATE index options that FT.INFO reports, as IndexInfo keys.
+
+    IndexInfo stores the Redis defaults, which FT.INFO reports for the score
+    and INDEXALL, as None.
+    """
+    options: dict[str, Any] = {}
+    for info_key, schema_key in (
+        ("filter", "filter"),
+        ("default_language", "language"),
+        ("language_field", "language_field"),
+        ("score_field", "score_field"),
+    ):
+        if index_definition.get(info_key) is not None:
+            options[schema_key] = index_definition[info_key]
+    # RESP2 reports the score as a string and RESP3 as a float.
+    if index_definition.get("default_score") is not None:
+        options["score"] = float(index_definition["default_score"])
+    if "indexes_all" in index_definition:
+        options["index_all"] = str(index_definition["indexes_all"]).lower() == "true"
+    return options
+
+
 def convert_index_info_to_schema(index_info: dict[str, Any]) -> dict[str, Any]:
     """Convert the output of FT.INFO into a schema-ready dictionary.
 
@@ -890,6 +915,7 @@ def convert_index_info_to_schema(index_info: dict[str, Any]) -> dict[str, Any]:
     index_dict = {"name": index_name, "prefix": prefixes, "storage_type": storage_type}
     if stopwords is not None:
         index_dict["stopwords"] = stopwords
+    index_dict.update(_index_options_from_definition(index_definition))
 
     return {
         "index": index_dict,

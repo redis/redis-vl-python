@@ -8,18 +8,7 @@ from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
 from redis.client import Pipeline
 from redis.commands.search import AsyncSearch, Search
 from redis.commands.search.aggregation import AggregateResult, Cursor
-from redis.commands.search.commands import (
-    CREATE_CMD,
-    MAXTEXTFIELDS,
-    NOFIELDS,
-    NOFREQS,
-    NOHL,
-    NOOFFSETS,
-    SEARCH_CMD,
-    SKIPINITIALSCAN,
-    STOPWORDS,
-    TEMPORARY,
-)
+from redis.commands.search.commands import CREATE_CMD, SEARCH_CMD, STOPWORDS
 from redis.commands.search.field import Field
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
@@ -242,15 +231,8 @@ def cluster_create_index(
     index_name: str,
     client: RedisCluster,
     fields: list[Field],
-    no_term_offsets: bool = False,
-    no_field_flags: bool = False,
     stopwords: list[str] | None = None,
     definition: IndexDefinition | None = None,
-    max_text_fields=False,
-    temporary=None,
-    no_highlight: bool = False,
-    no_term_frequencies: bool = False,
-    skip_initial_scan: bool = False,
 ):
     """
     Creates the search index. The index must not already exist.
@@ -261,43 +243,25 @@ def cluster_create_index(
         index_name: The name of the index to create.
         client: The redis client to use.
         fields: A list of Field objects.
-        no_term_offsets: If `true`, term offsets will not be saved in the index.
-        no_field_flags: If true, field flags that allow searching in specific fields
-                        will not be saved.
         stopwords: If provided, the index will be created with this custom stopword
                    list. The list can be empty.
         definition: If provided, the index will be created with this custom index
-                    definition.
-        max_text_fields: If true, indexes will be encoded as if there were more than
-                         32 text fields, allowing for additional fields beyond 32.
-        temporary: Creates a lightweight temporary index which will expire after the
-                   specified period of inactivity. The internal idle timer is reset
-                   whenever the index is searched or added to.
-        no_highlight: If true, disables highlighting support. Also implied by
-                      `no_term_offsets`.
-        no_term_frequencies: If true, term frequencies will not be saved in the
-                             index.
-        skip_initial_scan: If true, the initial scan and indexing will be skipped.
+                    definition, including its index-level options.
+
+    To pass an FT.CREATE flag that this function has no argument for, such as
+    ``SKIPINITIALSCAN``, append it to ``definition.args``, which is sent before
+    ``SCHEMA``. A flag that takes a value goes in as two items, for example
+    ``definition.args += ["TEMPORARY", 60]``.
+
+    .. code-block:: python
+
+        definition.args.append("SKIPINITIALSCAN")
+        cluster_create_index(name, client, fields, definition=definition)
 
     """
     args = [CREATE_CMD, index_name]
     if definition is not None:
         args += definition.args
-    if max_text_fields:
-        args.append(MAXTEXTFIELDS)
-    if temporary is not None and isinstance(temporary, int):
-        args.append(TEMPORARY)
-        args.append(str(temporary))
-    if no_term_offsets:
-        args.append(NOOFFSETS)
-    if no_highlight:
-        args.append(NOHL)
-    if no_field_flags:
-        args.append(NOFIELDS)
-    if no_term_frequencies:
-        args.append(NOFREQS)
-    if skip_initial_scan:
-        args.append(SKIPINITIALSCAN)
     if stopwords is not None and isinstance(stopwords, (list, tuple, set)):
         args += [STOPWORDS, str(len(stopwords))]
         if len(stopwords) > 0:
@@ -317,15 +281,8 @@ async def async_cluster_create_index(
     index_name: str,
     client: AsyncRedisCluster,
     fields: list[Field],
-    no_term_offsets: bool = False,
-    no_field_flags: bool = False,
     stopwords: list[str] | None = None,
     definition: IndexDefinition | None = None,
-    max_text_fields=False,
-    temporary=None,
-    no_highlight: bool = False,
-    no_term_frequencies: bool = False,
-    skip_initial_scan: bool = False,
 ):
     """
     Creates the search index. The index must not already exist.
@@ -336,43 +293,25 @@ async def async_cluster_create_index(
         index_name: The name of the index to create.
         client: The redis client to use.
         fields: A list of Field objects.
-        no_term_offsets: If `true`, term offsets will not be saved in the index.
-        no_field_flags: If true, field flags that allow searching in specific fields
-                        will not be saved.
         stopwords: If provided, the index will be created with this custom stopword
                    list. The list can be empty.
         definition: If provided, the index will be created with this custom index
-                    definition.
-        max_text_fields: If true, indexes will be encoded as if there were more than
-                         32 text fields, allowing for additional fields beyond 32.
-        temporary: Creates a lightweight temporary index which will expire after the
-                   specified period of inactivity. The internal idle timer is reset
-                   whenever the index is searched or added to.
-        no_highlight: If true, disables highlighting support. Also implied by
-                      `no_term_offsets`.
-        no_term_frequencies: If true, term frequencies will not be saved in the
-                             index.
-        skip_initial_scan: If true, the initial scan and indexing will be skipped.
+                    definition, including its index-level options.
+
+    To pass an FT.CREATE flag that this function has no argument for, such as
+    ``SKIPINITIALSCAN``, append it to ``definition.args``, which is sent before
+    ``SCHEMA``. A flag that takes a value goes in as two items, for example
+    ``definition.args += ["TEMPORARY", 60]``.
+
+    .. code-block:: python
+
+        definition.args.append("SKIPINITIALSCAN")
+        await async_cluster_create_index(name, client, fields, definition=definition)
 
     """
     args = [CREATE_CMD, index_name]
     if definition is not None:
         args += definition.args
-    if max_text_fields:
-        args.append(MAXTEXTFIELDS)
-    if temporary is not None and isinstance(temporary, int):
-        args.append(TEMPORARY)
-        args.append(str(temporary))
-    if no_term_offsets:
-        args.append(NOOFFSETS)
-    if no_highlight:
-        args.append(NOHL)
-    if no_field_flags:
-        args.append(NOFIELDS)
-    if no_term_frequencies:
-        args.append(NOFREQS)
-    if skip_initial_scan:
-        args.append(SKIPINITIALSCAN)
     if stopwords is not None and isinstance(stopwords, (list, tuple, set)):
         args += [STOPWORDS, str(len(stopwords))]
         if len(stopwords) > 0:

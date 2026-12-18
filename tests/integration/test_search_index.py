@@ -187,6 +187,41 @@ def test_search_index_from_existing_complex(client, redis_test_name):
         index.delete(drop=True)
 
 
+# Every FT.CREATE index option IndexInfo models, each set away from its default.
+INDEX_OPTIONS = {
+    "filter": '@title != ""',
+    "language": "french",
+    "language_field": "lang",
+    "score": 0.5,
+    "score_field": "doc_score",
+    "index_all": True,
+}
+
+
+def test_search_index_from_existing_preserves_index_options(client, redis_test_name):
+    schema = IndexSchema.from_dict(
+        {
+            "index": {
+                "name": redis_test_name("index_options"),
+                "prefix": redis_test_name("index_options"),
+                **INDEX_OPTIONS,
+            },
+            "fields": [{"name": "title", "type": "text"}],
+        }
+    )
+    index = SearchIndex(schema, redis_client=client)
+    index.create(overwrite=True, drop=True)
+    try:
+        reconstructed = SearchIndex.from_existing(index.name, redis_client=client)
+        restored = {
+            key: getattr(reconstructed.schema.index, key, None) for key in INDEX_OPTIONS
+        }
+        assert restored == INDEX_OPTIONS
+        assert reconstructed.schema == index.schema
+    finally:
+        index.delete(drop=True)
+
+
 def test_search_index_from_existing_multiple_prefixes(client, redis_test_name):
     """Test that from_existing correctly handles indices with multiple prefixes (issue #258)."""
     from redis.commands.search.field import TextField, VectorField

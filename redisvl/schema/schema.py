@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Literal, Self
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from redis.commands.search.field import Field as RedisField
 
 from redisvl.schema.fields import BaseField, FieldFactory
@@ -72,6 +72,47 @@ class IndexInfo(BaseModel):
     stopwords: list[str] | None = None
     """Index-level stopwords configuration. None (default) uses Redis default stopwords,
     empty list [] disables stopwords (STOPWORDS 0), or provide a custom list of stopwords."""
+    filter: str | None = None
+    """An aggregation expression that a document must satisfy to be indexed
+    (FT.CREATE ``FILTER``), for example ``'@status == "active"'``. None
+    (default) indexes every document under the prefix."""
+    language: str | None = None
+    """The default language used to stem text fields (FT.CREATE ``LANGUAGE``).
+    None (default) uses the Redis default, English."""
+    language_field: str | None = None
+    """A document field that holds each document's language (FT.CREATE
+    ``LANGUAGE_FIELD``)."""
+    score: float | None = Field(default=None, ge=0.0, le=1.0)
+    """The default document score, between 0 and 1 (FT.CREATE ``SCORE``). None
+    (default) uses the Redis default, 1.0."""
+    score_field: str | None = None
+    """A document field that holds each document's score (FT.CREATE
+    ``SCORE_FIELD``)."""
+    index_all: bool | None = None
+    """Whether Redis keeps a separate list of live document IDs for wildcard
+    queries (FT.CREATE ``INDEXALL ENABLE``, Redis 8.0 or later). None (default)
+    uses the Redis default, which is disabled."""
+
+    # FT.INFO reports the language in lower case and cannot tell an explicit
+    # default from an omitted one, so each default is stored as None. Two
+    # schemas that create the same index then compare equal, including one
+    # read back by SearchIndex.from_existing.
+    @field_validator("language")
+    @classmethod
+    def _normalize_language(cls, language: str | None) -> str | None:
+        if language is None or language.lower() == "english":
+            return None
+        return language.lower()
+
+    @field_validator("score")
+    @classmethod
+    def _normalize_score(cls, score: float | None) -> float | None:
+        return None if score == 1.0 else score
+
+    @field_validator("index_all")
+    @classmethod
+    def _normalize_index_all(cls, index_all: bool | None) -> bool | None:
+        return True if index_all else None
 
 
 class IndexSchema(BaseModel):
