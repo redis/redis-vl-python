@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn, Self
@@ -26,7 +27,7 @@ from redisvl.extensions.router.schema import (
 )
 from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.query import FilterQuery, VectorRangeQuery
-from redisvl.query.filter import Tag
+from redisvl.query.filter import FilterExpression, Tag
 from redisvl.redis.connection import RedisConnectionFactory, _split_from_existing_kwargs
 from redisvl.redis.utils import convert_bytes, hashify, make_dict
 from redisvl.types import SyncRedisClient
@@ -41,6 +42,9 @@ from redisvl.utils.vectorize.base import BaseVectorizer
 from redisvl.utils.vectorize.text.huggingface import HFTextVectorizer
 
 logger = get_logger(__name__)
+
+# A reference key ends in hashify(reference): a SHA-256 hex digest.
+_REFERENCE_HASH = re.compile(r"[0-9a-f]{64}")
 
 # Used only when the caller passes no vectorizer, which is deprecated. It stays
 # at the model existing data was written with until the fallback is removed.
@@ -456,6 +460,22 @@ class SemanticRouter(BaseModel):
             return match_pattern(prefix, sep, route_name, sep)
         else:
             return match_pattern(route_name, sep)
+
+    def _route_reference_keys(self, route_name: str) -> list[str]:
+        """Return the keys of exactly the references stored for ``route_name``.
+
+        The scan pattern for ``billing`` also matches the references of a route
+        named ``billing:refunds``, and the keys of a router whose name nests
+        under this one (its ``route_config`` among them), so a key is kept only
+        when the rest of it is a reference hash.
+        """
+        base = self._route_ref_key(self._index, route_name, "")
+        pattern = self._route_pattern(self._index, route_name)
+        return [
+            key
+            for key in scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type]
+            if _REFERENCE_HASH.fullmatch(key[len(base) :])
+        ]
 
     def _add_routes(self, routes: list[Route]):
         """Add routes to the router and index.
@@ -1258,15 +1278,19 @@ class SemanticRouter(BaseModel):
 
         if reference_ids:
             queries = self._make_filter_queries(reference_ids)
-        elif route_name:
+        elif route_name or keys:
             if not keys:
-                pattern = self._route_pattern(self._index, route_name)
-                keys = scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type,assignment]
-
-            sep = self._index.key_separator
-            queries = self._make_filter_queries(
-                [key.split(sep)[-1] for key in convert_bytes(keys)]
-            )
+                keys = self._route_reference_keys(route_name)
+            # Two routes holding the same reference text share a reference id,
+            # so each query is pinned to its own key rather than run by id.
+            queries = []
+            for key in convert_bytes(list(keys)):
+                query = FilterQuery(
+                    return_fields=["reference_id", "route_name", "reference"],
+                    filter_expression=FilterExpression("*"),
+                )
+                query.limit_ids(key)
+                queries.append(query)
         else:
             raise ValueError(
                 "Must provide a route name, reference ids, or keys to get references"
@@ -1319,8 +1343,7 @@ class SemanticRouter(BaseModel):
             res = self._index.batch_query(queries)
             keys = [r[0]["id"] for r in res if len(r) > 0]
         elif not keys:
-            pattern = self._route_pattern(self._index, route_name)
-            keys = scan_by_pattern(self._index._redis_client, pattern)  # type: ignore[arg-type,assignment]
+            keys = self._route_reference_keys(route_name)
 
         if not keys:
             raise ValueError(f"No references found for route {route_name}")
