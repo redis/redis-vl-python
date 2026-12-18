@@ -57,7 +57,7 @@ $ pip install redisvl[all]
 ```
 
 ```{note}
-The `voyageai` package declares support for Python below 3.15, and `sql-redis` for Python below 3.14. On newer versions, `pip` refuses those extras, and `all` with them, until their maintainers lift the limit. `uv` installs them regardless.
+The `voyageai` package declares support for Python below 3.15. On Python 3.15, `pip` refuses the `voyageai` extra, and `all` with it, until its maintainers lift the limit. `uv` installs it regardless.
 ```
 
 ## Install RedisVL from Source

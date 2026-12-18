@@ -90,7 +90,7 @@ pillow = [
     "pillow>=11.3.0",
 ]
 sql-redis = [
-    "sql-redis>=0.7.1",
+    "sql-redis>=0.9.0",
 ]
 # API only: the application owns the SDK and exporters. 1.30.0 is the first
 # release that accepts histogram bucket advice
@@ -111,7 +111,7 @@ all = [
     "boto3>=1.36.0,<2",
     "urllib3<2.9.0",
     "pillow>=11.3.0",
-    "sql-redis>=0.7.1",
+    "sql-redis>=0.9.0",
     "ollama>=0.5.4",
     "opentelemetry-api>=1.30.0",
 ]
@@ -172,6 +172,8 @@ docs = [
 # (say, an urgent security fix), override it for that one package with
 # `exclude-newer-package`.
 exclude-newer = "7 days"
+# Redis publishes these packages, so their releases wait 1 day instead of 7.
+exclude-newer-package = { sql-redis = "1 day", langcache = "1 day", redis = "1 day" }
 default-groups = [
     "dev",
     "docs",

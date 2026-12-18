@@ -7,6 +7,7 @@ into proper Redis queries and return expected results.
 import uuid
 
 import pytest
+from redis import Redis
 
 from redisvl.index import SearchIndex
 from redisvl.query import SQLQuery
@@ -308,6 +309,51 @@ class TestSQLQueryBasic:
         assert redis_cmd.startswith("FT.AGGREGATE")
         assert sql_index.name in redis_cmd
         assert "GROUPBY" in redis_cmd
+
+
+class TestSQLQueryProtocol:
+    """SQL queries return the same rows over RESP2 and RESP3 clients."""
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT title, price FROM {index} WHERE category = 'books'",
+            "SELECT category, COUNT(*) AS count FROM {index} GROUP BY category",
+        ],
+        ids=["search", "aggregate"],
+    )
+    def test_resp3_client_matches_resp2(self, sql_index, redis_url, sql):
+        """A caller's RESP3 client, redis-py 8's default, returns RESP2's rows."""
+        sql_query = SQLQuery(sql.format(index=sql_index.name))
+        with Redis.from_url(redis_url, protocol=3) as resp3_client:
+            resp3_index = SearchIndex(sql_index.schema, redis_client=resp3_client)
+            resp3_rows = resp3_index.query(sql_query)
+
+        resp2_rows = sql_index.query(sql_query)
+
+        assert resp2_rows
+        assert sorted(resp3_rows, key=repr) == sorted(resp2_rows, key=repr)
+
+    def test_score_type_differs_by_protocol(self, sql_index, redis_url):
+        """A score() column is a float on RESP3 and a string on RESP2."""
+        sql_query = SQLQuery(
+            f"SELECT title, score() AS s FROM {sql_index.name} "
+            "WHERE fulltext(title, 'laptop')"
+        )
+        with Redis.from_url(redis_url, protocol=3) as resp3_client:
+            resp3_index = SearchIndex(sql_index.schema, redis_client=resp3_client)
+            resp3_rows = resp3_index.query(sql_query)
+
+        resp2_rows = sql_index.query(sql_query)
+
+        assert resp2_rows
+        assert all(isinstance(row["s"], float) for row in resp3_rows)
+        assert all(isinstance(row["s"], str) for row in resp2_rows)
+
+        def normalised(rows):
+            return sorted((row["title"], float(row["s"])) for row in rows)
+
+        assert normalised(resp3_rows) == normalised(resp2_rows)
 
 
 class TestSQLQueryWhere:
