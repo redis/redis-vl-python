@@ -56,6 +56,8 @@ SearchIndex.from_existing("support", redis_url="redis://localhost:6379").delete(
 
 `SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` do the same when constructed with `overwrite=True`, which rebuilds the index without deleting documents. For `SemanticRouter`, `overwrite=True` also writes the references of the routes you pass, so construct it with its full set of routes. Search results are incomplete until the background indexing finishes.
 
+The change only works forwards. Earlier releases reject an index over `<name>:` as a schema mismatch (`SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` raise `ValueError`; `MessageHistory` attaches), so upgrade every process that shares a Redis database before any of them creates or rebuilds an index. To go back to an earlier release after that, construct with `overwrite=True` on that release, which rebuilds the index over the bare name without deleting documents.
+
 An index you provision yourself for `create_index=False` should use the prefix `<name>:` as well. A credential whose key patterns are `~<name>:*` can query an index over `<name>:` but, as measured on Redis 8.4, is refused on an index over the bare `<name>`; see [Key permissions](../user_guide/installation.md#key-permissions).
 
 ## Semantic Cache
