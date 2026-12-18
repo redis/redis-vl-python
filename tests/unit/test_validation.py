@@ -239,7 +239,7 @@ class TestSchemaModelGenerator:
             (FieldTypes.TEXT, StorageType.JSON, str),
             (FieldTypes.TAG, StorageType.JSON, str),
             (FieldTypes.NUMERIC, StorageType.JSON, int | float),
-            (FieldTypes.GEO, StorageType.JSON, str),
+            (FieldTypes.GEO, StorageType.JSON, str | list[str]),
             (FieldTypes.VECTOR, StorageType.JSON, list[float]),
         ],
     )
@@ -392,14 +392,27 @@ class TestBasicFieldValidation:
                     ("-180,85", None),
                     ("180,-85", None),
                     ("-122.4194,37.7749", None),
+                    # Every row below was measured indexing on Redis 8.4.
+                    ("0,85.05112878", None),  # The index's latitude bound
+                    ("120.5, -45.5", None),  # Space after the comma
+                    ("1e2,.5", None),  # Forms Python and Redis both read
                 ],
                 [
                     ("invalid_geo", "longitude,latitude"),
                     ("37.7749", "longitude,latitude"),
                     ("37.7749,", "longitude,latitude"),
                     (",122.4194", "longitude,latitude"),
-                    ("0,91", "longitude,latitude"),  # Latitude > 90
-                    ("0,-91", "longitude,latitude"),  # Latitude < -90
+                    # Valid latitudes that Redis does not index.
+                    ("0,85.06", "longitude,latitude"),
+                    ("0,-85.06", "longitude,latitude"),
+                    # Measured not indexing on Redis 8.4, though `float()`
+                    # reads each coordinate.
+                    (" 120.5,-45.5", "longitude,latitude"),
+                    ("120.5,-45.5 ", "longitude,latitude"),
+                    ("1_0,0", "longitude,latitude"),
+                    # A thousands-formatted number, not a coordinate pair.
+                    ("1,050", "longitude,latitude"),
+                    ("nan,0", "longitude,latitude"),
                     ("181,0", "longitude,latitude"),  # Longitude > 180
                     ("-181,0", "longitude,latitude"),  # Longitude < -180
                     ("37.7749,-122.4194", "longitude,latitude"),  # lat,lon order
@@ -645,6 +658,29 @@ class TestNestedJsonValidation:
         # Verify missing fields are not present
         for field in test_case["missing_fields"]:
             assert field not in validated
+
+
+@pytest.mark.parametrize(
+    "location, valid",
+    [
+        (["-122.4194,37.7749", "10,20"], True),
+        # Measured on Redis 8: one point it cannot index drops the document.
+        (["-122.4194,37.7749", "0,89"], False),
+    ],
+)
+def test_json_geo_field_accepts_an_array_of_points(location, valid):
+    """Redis indexes a JSON GEO path holding an array of "lon,lat" strings."""
+    schema = IndexSchema.from_dict(
+        {
+            "index": {"name": "geo-json", "prefix": "geo", "storage_type": "json"},
+            "fields": [{"name": "location", "type": "geo", "path": "$.location"}],
+        }
+    )
+    if valid:
+        assert validate_object(schema, {"location": location}) == {"location": location}
+    else:
+        with pytest.raises(ValueError, match="location"):
+            validate_object(schema, {"location": location})
 
 
 class TestEndToEndValidation:

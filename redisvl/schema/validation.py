@@ -15,7 +15,11 @@ from pydantic import BaseModel, Field, field_validator
 from redisvl.schema import IndexSchema
 from redisvl.schema.fields import BaseField, FieldTypes, VectorDataType
 from redisvl.schema.schema import StorageType
-from redisvl.schema.type_utils import TypeInferrer
+from redisvl.schema.type_utils import (
+    GEO_LATITUDE_RANGE,
+    GEO_LONGITUDE_RANGE,
+    TypeInferrer,
+)
 from redisvl.utils.log import get_logger
 
 logger = get_logger(__name__)
@@ -74,6 +78,9 @@ class SchemaModelGenerator:
         elif field.type == FieldTypes.NUMERIC:
             return int | float
         elif field.type == FieldTypes.GEO:
+            # A JSON GEO path may hold an array of points, each indexed.
+            if storage_type == StorageType.JSON:
+                return str | list[str]
             return str
         elif field.type == FieldTypes.VECTOR:
             # For JSON storage, vectors are always lists
@@ -125,12 +132,19 @@ class SchemaModelGenerator:
                 def make_geo_validator(fname: str):
                     @field_validator(fname, mode="after")
                     def _validate_geo(cls, value):
-                        # Skip validation for None values
-                        if value is not None:
-                            # Validate against pattern
-                            if not TypeInferrer._is_geographic(value):
+                        # None skips validation; a list is JSON storage only,
+                        # and Redis drops the whole document if any point in it
+                        # cannot be indexed.
+                        points = [value] if isinstance(value, str) else value or []
+                        for point in points:
+                            if not TypeInferrer._is_geographic(point):
                                 raise ValueError(
-                                    f"Geo field '{fname}' value '{value}' is not a valid 'longitude,latitude' pair, e.g. '-122.4194,37.7749'"
+                                    f"Geo field '{fname}' value '{point}' is not a "
+                                    "valid 'longitude,latitude' pair, e.g. "
+                                    "'-122.4194,37.7749', with no surrounding "
+                                    "whitespace, longitude in "
+                                    f"{list(GEO_LONGITUDE_RANGE)} and latitude in "
+                                    f"{list(GEO_LATITUDE_RANGE)}"
                                 )
                         return value
 

@@ -6,6 +6,7 @@ from enum import Enum, StrEnum
 from functools import wraps
 from typing import Any, Callable
 
+from redisvl.schema.type_utils import GEO_LATITUDE_RANGE, GEO_LONGITUDE_RANGE
 from redisvl.utils.token_escaper import TokenEscaper
 
 # disable mypy error for dunder method overrides
@@ -359,8 +360,11 @@ class GeoSpec:
     # message, so a mutable default is state any caller could corrupt for every
     # other. Annotated loosely so a subclass can still widen it.
     GEO_UNITS: tuple[str, ...] = ("m", "km", "mi", "ft")
-    LONGITUDE_RANGE = (-180.0, 180.0)
-    LATITUDE_RANGE = (-90.0, 90.0)
+    # The index bounds, not the wider ones Redis accepts in a query: measured on
+    # Redis 8, a centre with latitude past +/-85.05112878 but within +/-90 is
+    # accepted and matches nothing at any radius, so it fails here instead.
+    LONGITUDE_RANGE = GEO_LONGITUDE_RANGE
+    LATITUDE_RANGE = GEO_LATITUDE_RANGE
 
     def __init__(self, longitude: float, latitude: float, unit: str = "km"):
         # Unit first, so which error a caller sees when more than one argument
@@ -415,7 +419,8 @@ class GeoRadius(GeoSpec):
             longitude (float): The longitude of the center of the radius, in
                 degrees, from -180 to 180.
             latitude (float): The latitude of the center of the radius, in
-                degrees, from -90 to 90.
+                degrees, from -85.05112878 to 85.05112878, the range Redis
+                indexes.
             radius (float, optional): The radius of the circle, in ``unit``,
                 greater than 0. Fractional radii are sent as given, so 0.5 with
                 a unit of "km" is half a kilometre. Defaults to 1.
@@ -467,8 +472,9 @@ class Geo(FilterField):
 
     Note:
         Redis indexes latitudes only within +/-85.05112878 degrees (EPSG:900913).
-        A document or a query center nearer a pole than that is silently
-        excluded: the query returns no error and no results, at any radius.
+        A document nearer a pole than that is silently left out of the index,
+        and `GeoRadius` refuses a centre nearer a pole than that, which Redis
+        would accept and match nothing with at any radius.
     """
 
     OPERATORS: dict[FilterOperator, str] = {
