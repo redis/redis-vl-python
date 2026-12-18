@@ -378,3 +378,27 @@ async def test_async_update_skips_missing_key(worker_id, async_client):
         assert (await index.fetch("3"))["status"] == "x"
     finally:
         await index.delete(drop=True)
+
+
+@pytest.mark.asyncio
+async def test_async_dry_runs_do_not_mutate(worker_id, async_client):
+    index = AsyncSearchIndex(
+        schema=_schema(f"bulk_adry_{worker_id}", "hash"), redis_client=async_client
+    )
+    await index.create(overwrite=True, drop=True)
+    try:
+        await index.load(_data(), id_field="id")
+
+        result = await index.drop_by_filter(Num("n") < 10, dry_run=True)
+        assert result.dry_run is True and result.processed == 10
+        assert await index.query(CountQuery(Num("n") < 10)) == 10  # nothing removed
+
+        result = await index.update_by_filter(
+            Tag("cat") == "a", {"status": "z"}, dry_run=True
+        )
+        assert result.dry_run is True and result.processed == 20
+        assert (await index.fetch("1"))["status"] == "draft"  # unchanged
+        with pytest.raises(ValueError):
+            await index.update_by_filter(Tag("cat") == "a", {})
+    finally:
+        await index.delete(drop=True)
