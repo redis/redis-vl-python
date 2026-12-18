@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for RedisVL text vectorizers: Hugging Face, OpenAI, Azure OpenAI, Vertex AI, Google GenAI, Cohere, Bedrock, VoyageAI, Mistral and custom.
+
 ***********
 Vectorizers
 ***********

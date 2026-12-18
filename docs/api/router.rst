@@ -1,3 +1,5 @@
+.. meta::
+   :description: API reference for RedisVL SemanticRouter, Route, RoutingConfig and route matches.
 
 ***************
 Semantic Router

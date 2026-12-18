@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for RedisVL exceptions: which error each operation raises and how to handle it.
+
 ***********
 Exceptions
 ***********

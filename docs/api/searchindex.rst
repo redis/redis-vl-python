@@ -1,3 +1,6 @@
+.. meta::
+   :description: API reference for SearchIndex and AsyncSearchIndex, the classes that create, load, query and manage a Redis search index.
+
 ********************
 Search Index Classes
 ********************

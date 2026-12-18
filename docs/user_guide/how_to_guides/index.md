@@ -1,3 +1,10 @@
+---
+myst:
+  html_meta:
+    "description lang=en": |
+      Task-oriented RedisVL how-to guides: caching, filtering, vectorizers, routing, MCP, migrations and observability.
+---
+
 # How-To Guides
 
 How-to guides are **task-oriented** recipes that help you accomplish specific goals. Each guide focuses on solving a particular problem and can be completed independently.
