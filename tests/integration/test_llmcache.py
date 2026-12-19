@@ -1398,7 +1398,8 @@ def test_reconnect_to_hnsw_cache_with_custom_ef_runtime(
     hnsw_cache, vectorizer, redis_url
 ):
     # FT.INFO doesn't report ef_runtime, so the existing index reads back with
-    # the default 10; that must not count as a schema mismatch.
+    # the default 10; that must not count as a schema mismatch. The algorithm
+    # check keeps this test from passing where the config is ignored.
     assert _live_vector_attrs(hnsw_cache, redis_url).algorithm == "HNSW"
     hnsw_cache.store("What is the capital of France?", "Paris")
 
@@ -1438,12 +1439,15 @@ def test_existing_flat_cache_moves_to_hnsw_only_with_overwrite(
 def test_svs_vamana_cache_serves_hits(client, vectorizer, redis_url, redis_test_name):
     skip_if_no_redis_search(client)
     skip_if_redis_version_below(client, "8.2.0", "SVS-VAMANA requires Redis 8.2+")
+    # RedisVL reads LVQ8 compression back as LVQ4x4, so the reconnect below
+    # must not count it as a schema mismatch.
+    config = {"algorithm": "svs-vamana", "graph_max_degree": 32, "compression": "LVQ8"}
     svs_cache = SemanticCache(
         name=redis_test_name("svs_cache"),
         vectorizer=vectorizer,
         distance_threshold=0.2,
         redis_url=redis_url,
-        vector_index_config={"algorithm": "svs-vamana", "graph_max_degree": 32},
+        vector_index_config=config,
     )
     try:
         attrs = _live_vector_attrs(svs_cache, redis_url)
@@ -1451,7 +1455,14 @@ def test_svs_vamana_cache_serves_hits(client, vectorizer, redis_url, redis_test_
         assert attrs.graph_max_degree == 32
 
         svs_cache.store("What is the capital of France?", "Paris")
-        hits = svs_cache.check(prompt="What's the capital city of France?")
+        again = SemanticCache(
+            name=svs_cache.index.name,
+            vectorizer=vectorizer,
+            distance_threshold=0.2,
+            redis_url=redis_url,
+            vector_index_config=config,
+        )
+        hits = again.check(prompt="What's the capital city of France?")
         assert [hit["response"] for hit in hits] == ["Paris"]
     finally:
         svs_cache._index.delete(True)

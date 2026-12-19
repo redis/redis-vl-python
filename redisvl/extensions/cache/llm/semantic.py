@@ -141,7 +141,8 @@ class SemanticCache(BaseLLMCache):
                 distance), or is NaN.
             ValueError: If existing schema does not match new schema and overwrite is False.
             ValueError: If both create_index is False and overwrite is True.
-            TypeError: If vector_index_config is not a dict.
+            TypeError: If vector_index_config is not a dict, or its algorithm
+                is not a string.
             ValueError: If vector_index_config names an unknown algorithm or
                 setting, sets dims, datatype or distance_metric, or has an
                 invalid value.

@@ -155,7 +155,9 @@ def validate_vector_index_config(
 
     ``algorithm`` defaults to ``"flat"``. Every other key must be a setting of
     that algorithm's vector field, with the same name as in an index schema.
-    Values are checked when the schema is built.
+    HNSW ``rerank`` is left out: it applies only to disk HNSW in Flex
+    databases, and other Redis deployments refuse it at ``FT.CREATE``. Values
+    are checked when the schema is built.
 
     Raises:
         TypeError: If the config is not a dict, or the algorithm is not a string.
@@ -191,7 +193,7 @@ def validate_vector_index_config(
     allowed = [
         key
         for key in VECTOR_INDEX_SETTINGS[algorithm].model_fields
-        if key not in CACHE_OWNED_VECTOR_ATTRS and key != "algorithm"
+        if key not in CACHE_OWNED_VECTOR_ATTRS and key not in ("algorithm", "rerank")
     ]
     unknown = [key for key in attrs if key not in allowed]
     if unknown:
@@ -217,7 +219,7 @@ class SemanticCacheIndexSchema(IndexSchema):
         """Build the cache schema.
 
         ``vector_index_config`` picks the vector index algorithm and its
-        settings (see :func:`validate_vector_index_config`). Without it the
+        settings (see ``validate_vector_index_config``). Without it the
         vector field uses FLAT, which finds the exact nearest entries.
         """
         vector_attrs = validate_vector_index_config(vector_index_config)

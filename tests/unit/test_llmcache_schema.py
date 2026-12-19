@@ -193,6 +193,11 @@ def test_cache_schema_takes_algorithm_settings(config, expected):
         # No algorithm means FLAT, which has no m.
         ({"m": 16}, "flat setting in vector_index_config: m"),
         ({"algorithm": "hnsw", "dims": 3}, "Remove dims"),
+        # Flex-only; other deployments refuse it at FT.CREATE.
+        (
+            {"algorithm": "hnsw", "rerank": True},
+            "hnsw setting in vector_index_config: rerank",
+        ),
         ({"algorithm": "hnsw", "m": "many"}, "not valid for hnsw: m:"),
         (
             {"algorithm": "svs-vamana", "compression": "LeanVec4x8", "reduce": 999},
