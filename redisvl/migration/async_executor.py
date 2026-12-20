@@ -1086,9 +1086,9 @@ class AsyncMigrationExecutor:
                                 keys_to_process,
                                 old_path,
                                 new_path,
-                                progress_callback=lambda done, total: _notify(
+                                progress_callback=lambda done, total, fr=field_rename: _notify(
                                     "field_rename",
-                                    f"{field_rename.old_name} -> {field_rename.new_name}: {done:,}/{total:,}",
+                                    f"{fr.old_name} -> {fr.new_name}: {done:,}/{total:,}",
                                 ),
                             )
                         else:
@@ -1097,9 +1097,9 @@ class AsyncMigrationExecutor:
                                 keys_to_process,
                                 field_rename.old_name,
                                 field_rename.new_name,
-                                progress_callback=lambda done, total: _notify(
+                                progress_callback=lambda done, total, fr=field_rename: _notify(
                                     "field_rename",
-                                    f"{field_rename.old_name} -> {field_rename.new_name}: {done:,}/{total:,}",
+                                    f"{fr.old_name} -> {fr.new_name}: {done:,}/{total:,}",
                                 ),
                             )
                     field_rename_duration = round(

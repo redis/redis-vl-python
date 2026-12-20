@@ -314,7 +314,7 @@ class SemanticMessageHistory(BaseMessageHistory):
             TypeError: If `distance_threshold` is not a real number, or is a bool.
             ValueError: If `distance_threshold` is not between 0 and 2, or is NaN.
         """
-        if type(top_k) != int or top_k < 0:
+        if not isinstance(top_k, int) or type(top_k) is bool or top_k < 0:
             raise ValueError("top_k must be an integer greater than or equal to -1")
         # override distance threshold. Note: 0 is a valid distance threshold
         # (exact match only), so only fall back on None.
@@ -415,7 +415,7 @@ class SemanticMessageHistory(BaseMessageHistory):
             ValueError: if top_k is not an integer greater than or equal to 0,
                 or if role contains invalid values.
         """
-        if type(top_k) != int or top_k < 0:
+        if not isinstance(top_k, int) or type(top_k) is bool or top_k < 0:
             raise ValueError("top_k must be an integer greater than or equal to 0")
 
         # Validate and normalize role parameter
