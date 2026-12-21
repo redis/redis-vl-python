@@ -53,6 +53,20 @@ Too strict, and you miss valid cache hits. Too loose, and you return wrong answe
 
 In applications serving multiple users or contexts, you often want separate cache spaces. Filters let you scope cache lookups—for example, caching per-user or per-conversation so one user's cached answers don't leak to another.
 
+### Large Caches
+
+By default the cache uses a FLAT vector index, which compares a prompt with every entry and finds the exact nearest ones. For large caches, pass `vector_index_config` to use an approximate index, HNSW or SVS-VAMANA:
+
+```python
+cache = SemanticCache(
+    name="large_llmcache",
+    vectorizer=vectorizer,
+    vector_index_config={"algorithm": "hnsw", "m": 16, "ef_construction": 200, "ef_runtime": 10},
+)
+```
+
+The settings have the same names and defaults as in an index schema. An approximate index can miss a close entry; a higher `ef_runtime` makes that less likely and each lookup slower. To move an existing cache to another algorithm, or to change its settings, add `overwrite=True` once: it rebuilds the index and keeps the stored entries.
+
 ### Redis vs LangCache managed service
 
 ```{warning}

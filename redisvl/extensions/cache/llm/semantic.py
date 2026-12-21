@@ -10,6 +10,7 @@ from redisvl.extensions.cache.llm.schema import (
     CacheEntry,
     CacheHit,
     SemanticCacheIndexSchema,
+    validate_vector_index_config,
 )
 from redisvl.extensions.constants import (
     CACHE_VECTOR_FIELD_NAME,
@@ -67,6 +68,7 @@ class SemanticCache(BaseLLMCache):
         overwrite: bool = False,
         create_index: bool = True,
         refresh_ttl_on_hit: bool = True,
+        vector_index_config: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Semantic Cache for Large Language Models.
@@ -110,6 +112,25 @@ class SemanticCache(BaseLLMCache):
                 true.
             refresh_ttl_on_hit (bool): Whether cache hits refresh matched
                 entries' TTL by default. Defaults to True.
+            vector_index_config (Optional[Dict[str, Any]]): The vector index
+                algorithm and its settings. ``algorithm`` is ``"flat"``,
+                ``"hnsw"`` or ``"svs-vamana"``; the other keys are that
+                algorithm's settings, with the same names and defaults as in an
+                index schema (for HNSW: ``m``, ``ef_construction``,
+                ``ef_runtime`` and ``epsilon``). The cache sets ``dims``,
+                ``datatype`` and ``distance_metric`` itself. FLAT finds the
+                exact nearest entries. HNSW and SVS-VAMANA keep lookups fast
+                on large caches, and find approximate nearest entries: raise
+                ``ef_runtime`` (HNSW) or ``search_window_size`` (SVS-VAMANA)
+                for more accurate hits. The config is fixed when the index is
+                created. To change it on an existing cache, pass
+                ``overwrite=True``, which rebuilds the index and keeps the
+                stored entries. Without it, a different algorithm or graph
+                setting raises the schema mismatch error below, and a change to
+                ``ef_runtime``, ``epsilon``, ``search_window_size``,
+                ``block_size``, ``initial_cap``, ``compression`` or ``reduce``
+                has no effect: these can't be read back from an existing index
+                to compare. Defaults to None, which uses FLAT.
 
         Raises:
             TypeError: If an invalid vectorizer is provided.
@@ -119,6 +140,11 @@ class SemanticCache(BaseLLMCache):
                 distance), or is NaN.
             ValueError: If existing schema does not match new schema and overwrite is False.
             ValueError: If both create_index is False and overwrite is True.
+            TypeError: If vector_index_config is not a dict, or its algorithm
+                is not a string.
+            ValueError: If vector_index_config names an unknown algorithm or
+                setting, sets dims, datatype or distance_metric, or has an
+                invalid value.
 
         .. code-block:: python
 
@@ -143,14 +169,29 @@ class SemanticCache(BaseLLMCache):
                 redis_url="redis://localhost:6379",
                 create_index=False,
             )
+
+            # a large cache: HNSW keeps lookups fast as the cache grows
+            cache = SemanticCache(
+                name="large_llmcache",
+                vectorizer=vectorizer,
+                redis_url="redis://localhost:6379",
+                vector_index_config={
+                    "algorithm": "hnsw",
+                    "m": 16,
+                    "ef_construction": 200,
+                    "ef_runtime": 10,
+                },
+            )
         """
         connection_kwargs = connection_kwargs or {}
         if not create_index and overwrite:
             raise ValueError(CREATE_INDEX_OVERWRITE_CONFLICT)
-        # Refuse a bad threshold before loading the default vectorizer.
+        # Refuse a bad threshold or an unknown index setting before loading the
+        # default vectorizer.
         validate_distance_threshold(
             distance_threshold, max_distance=MAX_COSINE_DISTANCE
         )
+        validate_vector_index_config(vector_index_config)
 
         # Call parent class with all shared parameters
         super().__init__(
@@ -208,7 +249,11 @@ class SemanticCache(BaseLLMCache):
 
         # Create semantic cache schema and index
         schema = SemanticCacheIndexSchema.from_params(
-            name, name, self._vectorizer.dims, self._vectorizer.dtype  # type: ignore
+            name,
+            name,
+            self._vectorizer.dims,  # type: ignore
+            self._vectorizer.dtype,
+            vector_index_config,
         )
         schema = self._modify_schema(schema, filterable_fields)
 
@@ -230,7 +275,7 @@ class SemanticCache(BaseLLMCache):
                 existing_index = SearchIndex.from_existing(
                     name, redis_client=self._index._redis_client
                 )
-                if existing_index.schema.to_dict() != self._index.schema.to_dict():
+                if not schema.matches_existing(existing_index.schema):
                     raise ValueError(
                         f"Existing index {name} schema does not match the user provided schema for the semantic cache. "
                         "If you wish to overwrite the index schema, set overwrite=True during initialization."

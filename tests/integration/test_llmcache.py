@@ -13,7 +13,11 @@ from redisvl.extensions.cache.llm import SemanticCache
 from redisvl.index.index import AsyncSearchIndex, SearchIndex
 from redisvl.query.filter import Num, Tag, Text
 from redisvl.utils.vectorize import HFTextVectorizer
-from tests.conftest import skip_if_no_redis_search, skip_if_no_redis_search_async
+from tests.conftest import (
+    skip_if_no_redis_search,
+    skip_if_no_redis_search_async,
+    skip_if_redis_version_below,
+)
 
 pytestmark = pytest.mark.requires_hf
 
@@ -1352,3 +1356,122 @@ async def test_create_index_false_can_invalidate_but_not_drop(
     cache.store("Who wrote Hamlet?", "Shakespeare")
     hits = cache.check("Who wrote Hamlet?")
     assert hits and hits[0]["response"] == "Shakespeare"
+
+
+def _live_vector_attrs(cache, redis_url):
+    """Read the cache's vector field back from Redis (FT.INFO)."""
+    live = SearchIndex.from_existing(cache.index.name, redis_url=redis_url)
+    return live.schema.fields["prompt_vector"].attrs
+
+
+HNSW_CONFIG = {"algorithm": "hnsw", "m": 32, "ef_construction": 300, "ef_runtime": 20}
+
+
+@pytest.fixture
+def hnsw_cache(client, vectorizer, redis_url, redis_test_name):
+    skip_if_no_redis_search(client)
+    cache_instance = SemanticCache(
+        name=redis_test_name("hnsw_cache"),
+        vectorizer=vectorizer,
+        distance_threshold=0.2,
+        redis_url=redis_url,
+        vector_index_config=HNSW_CONFIG,
+    )
+    yield cache_instance
+    cache_instance._index.delete(True)
+
+
+def test_hnsw_cache_serves_hits_from_an_hnsw_index(hnsw_cache, redis_url):
+    attrs = _live_vector_attrs(hnsw_cache, redis_url)
+    assert attrs.algorithm == "HNSW"
+    # FT.INFO reports m and ef_construction, not ef_runtime.
+    assert (attrs.m, attrs.ef_construction) == (32, 300)
+
+    hnsw_cache.store("What is the capital of France?", "Paris")
+    hnsw_cache.store("What is the tallest mountain?", "Mount Everest")
+    hits = hnsw_cache.check(prompt="What's the capital city of France?")
+    assert [hit["response"] for hit in hits] == ["Paris"]
+    assert hnsw_cache.check(prompt="How do I bake bread?") == []
+
+
+def test_reconnect_to_hnsw_cache_with_custom_ef_runtime(
+    hnsw_cache, vectorizer, redis_url
+):
+    # FT.INFO doesn't report ef_runtime, so the existing index reads back with
+    # the default 10; that must not count as a schema mismatch. The algorithm
+    # check keeps this test from passing where the config is ignored.
+    assert _live_vector_attrs(hnsw_cache, redis_url).algorithm == "HNSW"
+    hnsw_cache.store("What is the capital of France?", "Paris")
+
+    again = SemanticCache(
+        name=hnsw_cache.index.name,
+        vectorizer=vectorizer,
+        distance_threshold=0.2,
+        redis_url=redis_url,
+        vector_index_config=HNSW_CONFIG,
+    )
+    hits = again.check(prompt="What's the capital city of France?")
+    assert [hit["response"] for hit in hits] == ["Paris"]
+
+
+def test_existing_flat_cache_moves_to_hnsw_only_with_overwrite(
+    cache, vectorizer, redis_url
+):
+    cache.store("What is the capital of France?", "Paris")
+    with pytest.raises(ValueError, match="schema does not match"):
+        SemanticCache(
+            name=cache.index.name,
+            vectorizer=vectorizer,
+            redis_url=redis_url,
+            vector_index_config={"algorithm": "hnsw"},
+        )
+    assert _live_vector_attrs(cache, redis_url).algorithm == "FLAT"
+
+    hnsw = SemanticCache(
+        name=cache.index.name,
+        vectorizer=vectorizer,
+        distance_threshold=0.2,
+        redis_url=redis_url,
+        vector_index_config={"algorithm": "hnsw"},
+        overwrite=True,
+    )
+    assert _live_vector_attrs(cache, redis_url).algorithm == "HNSW"
+
+    # The rebuild keeps the stored entries; Redis indexes them in the background.
+    deadline = monotonic() + 10
+    while not (hits := hnsw.check(prompt="What's the capital city of France?")):
+        assert monotonic() < deadline, "the stored entry was not indexed again"
+        sleep(0.1)
+    assert hits[0]["response"] == "Paris"
+
+
+def test_svs_vamana_cache_serves_hits(client, vectorizer, redis_url, redis_test_name):
+    skip_if_no_redis_search(client)
+    skip_if_redis_version_below(client, "8.2.0", "SVS-VAMANA requires Redis 8.2+")
+    # RedisVL reads LVQ8 compression back as LVQ4x4, so the reconnect below
+    # must not count it as a schema mismatch.
+    config = {"algorithm": "svs-vamana", "graph_max_degree": 32, "compression": "LVQ8"}
+    svs_cache = SemanticCache(
+        name=redis_test_name("svs_cache"),
+        vectorizer=vectorizer,
+        distance_threshold=0.2,
+        redis_url=redis_url,
+        vector_index_config=config,
+    )
+    try:
+        attrs = _live_vector_attrs(svs_cache, redis_url)
+        assert attrs.algorithm == "SVS-VAMANA"
+        assert attrs.graph_max_degree == 32
+
+        svs_cache.store("What is the capital of France?", "Paris")
+        again = SemanticCache(
+            name=svs_cache.index.name,
+            vectorizer=vectorizer,
+            distance_threshold=0.2,
+            redis_url=redis_url,
+            vector_index_config=config,
+        )
+        hits = again.check(prompt="What's the capital city of France?")
+        assert [hit["response"] for hit in hits] == ["Paris"]
+    finally:
+        svs_cache._index.delete(True)
