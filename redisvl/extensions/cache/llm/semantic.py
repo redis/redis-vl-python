@@ -123,15 +123,14 @@ class SemanticCache(BaseLLMCache):
                 on large caches, and find approximate nearest entries: raise
                 ``ef_runtime`` (HNSW) or ``search_window_size`` (SVS-VAMANA)
                 for more accurate hits. The config is fixed when the index is
-                created: connecting to an existing cache with a different
-                algorithm or graph setting raises the schema mismatch error
-                below unless ``overwrite=True``. Redis does not report
+                created. To change it on an existing cache, pass
+                ``overwrite=True``, which rebuilds the index and keeps the
+                stored entries. Without it, a different algorithm or graph
+                setting raises the schema mismatch error below, and a change to
                 ``ef_runtime``, ``epsilon``, ``search_window_size``,
                 ``block_size``, ``initial_cap``, ``compression`` or ``reduce``
-                for an existing index, so a change to these is not detected
-                and the index keeps the values it was created with; pass
-                ``overwrite=True`` to rebuild it with new ones. Defaults to
-                None, which uses FLAT.
+                has no effect: these can't be read back from an existing index
+                to compare. Defaults to None, which uses FLAT.
 
         Raises:
             TypeError: If an invalid vectorizer is provided.
@@ -187,8 +186,8 @@ class SemanticCache(BaseLLMCache):
         connection_kwargs = connection_kwargs or {}
         if not create_index and overwrite:
             raise ValueError(CREATE_INDEX_OVERWRITE_CONFLICT)
-        # Refuse a bad threshold or index config before loading the default
-        # vectorizer.
+        # Refuse a bad threshold or an unknown index setting before loading the
+        # default vectorizer.
         validate_distance_threshold(
             distance_threshold, max_distance=MAX_COSINE_DISTANCE
         )

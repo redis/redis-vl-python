@@ -1417,6 +1417,7 @@ def test_reconnect_to_hnsw_cache_with_custom_ef_runtime(
 def test_existing_flat_cache_moves_to_hnsw_only_with_overwrite(
     cache, vectorizer, redis_url
 ):
+    cache.store("What is the capital of France?", "Paris")
     with pytest.raises(ValueError, match="schema does not match"):
         SemanticCache(
             name=cache.index.name,
@@ -1426,14 +1427,22 @@ def test_existing_flat_cache_moves_to_hnsw_only_with_overwrite(
         )
     assert _live_vector_attrs(cache, redis_url).algorithm == "FLAT"
 
-    SemanticCache(
+    hnsw = SemanticCache(
         name=cache.index.name,
         vectorizer=vectorizer,
+        distance_threshold=0.2,
         redis_url=redis_url,
         vector_index_config={"algorithm": "hnsw"},
         overwrite=True,
     )
     assert _live_vector_attrs(cache, redis_url).algorithm == "HNSW"
+
+    # The rebuild keeps the stored entries; Redis indexes them in the background.
+    deadline = monotonic() + 10
+    while not (hits := hnsw.check(prompt="What's the capital city of France?")):
+        assert monotonic() < deadline, "the stored entry was not indexed again"
+        sleep(0.1)
+    assert hits[0]["response"] == "Paris"
 
 
 def test_svs_vamana_cache_serves_hits(client, vectorizer, redis_url, redis_test_name):

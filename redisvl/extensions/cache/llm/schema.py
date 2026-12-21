@@ -255,8 +255,8 @@ class SemanticCacheIndexSchema(IndexSchema):
     def matches_existing(self, existing: IndexSchema) -> bool:
         """Whether an index read from Redis has this cache schema.
 
-        Vector settings that FT.INFO does not report (``UNCHECKED_VECTOR_ATTRS``)
-        are left out: the existing index keeps the values it was created with.
+        Vector settings that can't be read back (``UNCHECKED_VECTOR_ATTRS``) are
+        left out: the existing index keeps the values it was created with.
         """
         return _checked_schema(existing.to_dict()) == _checked_schema(self.to_dict())
 
