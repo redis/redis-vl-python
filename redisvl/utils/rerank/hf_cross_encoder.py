@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any, cast
 
 from pydantic import PrivateAttr
@@ -151,4 +152,4 @@ class HFCrossEncoderReranker(BaseReranker):
             Union[Tuple[List[Dict[str, Any]], List[float]], List[Dict[str, Any]]]:
                 The reranked list of documents and optionally associated scores.
         """
-        return self.rank(query, docs, **kwargs)
+        return await asyncio.to_thread(self.rank, query, docs, **kwargs)

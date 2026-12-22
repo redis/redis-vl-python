@@ -1,3 +1,4 @@
+import asyncio
 from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import ConfigDict
@@ -94,7 +95,9 @@ class CustomVectorizer(BaseVectorizer):
         Args:
             embed (Callable): a Callable function that accepts an object and returns a list of floats.
             embed_many (Optional[Callable]): a Callable function that accepts a list of objects and returns a list containing lists of floats. Defaults to None.
-            aembed (Optional[Callable]): an asynchronous Callable function that accepts a object and returns a lists of floats. Defaults to None.
+            aembed (Optional[Callable]): an asynchronous Callable function that accepts a object and returns a lists of floats. Defaults to None,
+                in which case the async methods run the synchronous functions in a worker thread, so those must be thread-safe
+                and can't use the running event loop or thread-bound objects such as a SQLite connection.
             aembed_many (Optional[Callable]): an asynchronous Callable function that accepts a list of objects and returns a list containing lists of floats. Defaults to None.
             dtype (str): the default datatype to use when embedding inputs as byte arrays.
                 Used when setting `as_buffer=True` in calls to embed() and embed_many().
@@ -216,7 +219,7 @@ class CustomVectorizer(BaseVectorizer):
             ValueError: If embedding fails
         """
         if not self._aembed_func:
-            return self._embed(content, **kwargs)
+            return await asyncio.to_thread(self._embed, content, **kwargs)
 
         try:
             result = await self._aembed_func(content, **kwargs)
@@ -252,7 +255,9 @@ class CustomVectorizer(BaseVectorizer):
             raise TypeError("Must pass in a list of values to embed.")
 
         if not self._aembed_func_many:
-            return self._embed_many(contents, batch_size, **kwargs)
+            return await asyncio.to_thread(
+                self._embed_many, contents, batch_size, **kwargs
+            )
 
         try:
             results = await self._aembed_func_many(contents, **kwargs)
