@@ -1,4 +1,6 @@
+import asyncio
 import sys
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -33,3 +35,22 @@ def test_dict_docs_are_scored_on_content(reranker):
 
     assert reranked == [docs[1], docs[0]]
     assert scores == [12.0, 1.0]
+
+
+@pytest.mark.asyncio
+async def test_arank_keeps_the_event_loop_running(reranker):
+    loop_ran = threading.Event()
+
+    def predict(pairs):
+        # Returns only once the event loop has run another task.
+        if not loop_ran.wait(timeout=2):
+            raise RuntimeError("the event loop was blocked")
+        return [1.0 for _ in pairs]
+
+    reranker._client.predict.side_effect = predict
+    asyncio.get_running_loop().call_later(0.05, loop_ran.set)
+
+    docs, scores = await reranker.arank("query", ["a"])
+
+    assert docs == [{"content": "a"}]
+    assert scores == [1.0]

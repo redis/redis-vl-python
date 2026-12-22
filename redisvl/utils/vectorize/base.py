@@ -1,3 +1,4 @@
+import asyncio
 import io
 import logging
 from enum import Enum
@@ -397,7 +398,7 @@ class BaseVectorizer(BaseModel):
         logger.warning(
             "This vectorizer has no async embed method. Falling back to sync."
         )
-        return self._embed(content, **kwargs)
+        return await asyncio.to_thread(self._embed, content, **kwargs)
 
     async def _aembed_many(
         self, contents: list[Any], batch_size: int = 10, **kwargs
@@ -406,7 +407,9 @@ class BaseVectorizer(BaseModel):
         logger.warning(
             "This vectorizer has no async embed_many method. Falling back to sync."
         )
-        return self._embed_many(contents, batch_size=batch_size, **kwargs)
+        return await asyncio.to_thread(
+            self._embed_many, contents, batch_size=batch_size, **kwargs
+        )
 
     def _get_from_cache_batch(
         self, contents: list[Any], skip_cache: bool
