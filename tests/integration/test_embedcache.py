@@ -237,6 +237,23 @@ def test_default_ttl_applied(cache_with_ttl, sample_embedding_data, client):
     assert 0 < client.pttl(key) <= 2000
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_set_again_replaces_the_whole_entry(cache, client, use_async):
+    async def store(embedding, **kwargs):
+        if use_async:
+            return await cache.aset("hello", "model", embedding, **kwargs)
+        return cache.set("hello", "model", embedding, **kwargs)
+
+    await store([0.1, 0.2], metadata={"source": "old"}, ttl=60)
+    key = await store([0.3, 0.4])
+
+    entry = cache.get_by_key(key)
+    assert entry["embedding"] == [0.3, 0.4]
+    assert "metadata" not in entry
+    assert client.ttl(key) == -1
+
+
 def test_custom_ttl(cache, sample_embedding_data, client):
     """Test setting a custom TTL for a specific entry."""
     sample = sample_embedding_data[0]

@@ -743,6 +743,20 @@ class SemanticCache(BaseLLMCache):
 
         return redis_keys, cache_hits
 
+    @staticmethod
+    def _queue_leftover_removal(
+        pipe: Any, key: str, metadata: dict[str, Any] | None, ttl: int | None
+    ) -> None:
+        """Queue the removal of what an earlier entry under this key left behind.
+
+        HSET keeps the old metadata and TTL when the new entry has none. Deleting
+        the key first would let a concurrent check() miss the entry.
+        """
+        if metadata is None:
+            pipe.hdel(key, METADATA_FIELD_NAME)
+        if not ttl:
+            pipe.persist(key)
+
     @_telemetry.operation("store")
     def store(
         self,
@@ -808,6 +822,10 @@ class SemanticCache(BaseLLMCache):
             ttl=ttl,
             id_field=ENTRY_ID_FIELD_NAME,
         )
+        if metadata is None or not ttl:
+            with self._get_redis_client().pipeline(transaction=False) as pipe:
+                self._queue_leftover_removal(pipe, keys[0], metadata, ttl)
+                pipe.execute()
 
         # Return the key where the entry was stored
         return keys[0]
@@ -879,6 +897,11 @@ class SemanticCache(BaseLLMCache):
             ttl=ttl,
             id_field=ENTRY_ID_FIELD_NAME,
         )
+        if metadata is None or not ttl:
+            client = await self._get_async_redis_client()
+            async with client.pipeline(transaction=False) as pipe:
+                self._queue_leftover_removal(pipe, keys[0], metadata, ttl)
+                await pipe.execute()
 
         # Return the key where the entry was stored
         return keys[0]
