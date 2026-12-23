@@ -5,6 +5,7 @@ from typing import Any, Iterable
 
 from redisvl.extensions.cache.base import BaseCache
 from redisvl.extensions.cache.embeddings.schema import CacheEntry
+from redisvl.extensions.constants import METADATA_FIELD_NAME
 from redisvl.redis.utils import convert_bytes, hashify
 from redisvl.types import AsyncRedisClient, SyncRedisClient
 from redisvl.utils.log import get_logger
@@ -382,10 +383,15 @@ class EmbeddingsCache(BaseCache):
                 key, cache_entry = self._prepare_entry_data(**item)
                 keys.append(key)
                 pipeline.hset(name=key, mapping=cache_entry)  # type: ignore[arg-type]
+                # HSET keeps the metadata and TTL of an earlier entry.
+                if METADATA_FIELD_NAME not in cache_entry:
+                    pipeline.hdel(key, METADATA_FIELD_NAME)
                 # Queue the expiry with its write so no entry is ever left
-                # unexpiring. HSET on its own leaves a key's TTL untouched.
+                # unexpiring.
                 if _ttl:
                     pipeline.expire(key, _ttl)
+                else:
+                    pipeline.persist(key)
 
             pipeline.execute()
 
@@ -783,10 +789,15 @@ class EmbeddingsCache(BaseCache):
                 # awaiting a cluster pipeline calls initialize(), which clears
                 # the queue. Only execute() is awaited.
                 pipeline.hset(name=key, mapping=cache_entry)  # type: ignore[arg-type]
+                # HSET keeps the metadata and TTL of an earlier entry.
+                if METADATA_FIELD_NAME not in cache_entry:
+                    pipeline.hdel(key, METADATA_FIELD_NAME)
                 # Queue the expiry with its write so no entry is ever left
-                # unexpiring. HSET on its own leaves a key's TTL untouched.
+                # unexpiring.
                 if _ttl:
                     pipeline.expire(key, _ttl)
+                else:
+                    pipeline.persist(key)
 
             await pipeline.execute()
 

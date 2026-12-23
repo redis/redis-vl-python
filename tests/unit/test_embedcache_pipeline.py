@@ -45,6 +45,14 @@ class FakeAsyncClusterPipeline:
         self.queued.append(("hset", name))
         return self
 
+    def hdel(self, key, field):
+        self.queued.append(("hdel", key, field))
+        return self
+
+    def persist(self, key):
+        self.queued.append(("persist", key))
+        return self
+
     def expire(self, key, ttl):
         self.queued.append(("expire", key, ttl))
         return self
@@ -112,13 +120,25 @@ def make_cache(client, ttl=None):
 @pytest.mark.parametrize(
     "ttl, expected",
     [
-        (None, [("hset", "embedcache:a"), ("hset", "embedcache:b")]),
+        (
+            None,
+            [
+                ("hset", "embedcache:a"),
+                ("hdel", "embedcache:a", "metadata"),
+                ("persist", "embedcache:a"),
+                ("hset", "embedcache:b"),
+                ("hdel", "embedcache:b", "metadata"),
+                ("persist", "embedcache:b"),
+            ],
+        ),
         (
             60,
             [
                 ("hset", "embedcache:a"),
+                ("hdel", "embedcache:a", "metadata"),
                 ("expire", "embedcache:a", 60),
                 ("hset", "embedcache:b"),
+                ("hdel", "embedcache:b", "metadata"),
                 ("expire", "embedcache:b", 60),
             ],
         ),
@@ -222,5 +242,11 @@ async def test_single_key_get_and_set_each_cost_one_pipeline(monkeypatch, use_as
     assert client.transactions == [False, False]
     assert [pipeline.executed for pipeline in client.pipelines] == [
         [[("hgetall", "embedcache:a"), ("expire", "embedcache:a", 60)]],
-        [[("hset", "embedcache:b"), ("expire", "embedcache:b", 5)]],
+        [
+            [
+                ("hset", "embedcache:b"),
+                ("hdel", "embedcache:b", "metadata"),
+                ("expire", "embedcache:b", 5),
+            ]
+        ],
     ]

@@ -717,6 +717,28 @@ def test_store_with_metadata(cache, vectorizer):
     assert check_result[0]["prompt"] == prompt
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_store_again_replaces_the_whole_entry(
+    cache, vectorizer, client, use_async
+):
+    prompt = "This is a test prompt."
+    vector = vectorizer.embed(prompt)
+
+    async def store(response, **kwargs):
+        if use_async:
+            return await cache.astore(prompt, response, vector=vector, **kwargs)
+        return cache.store(prompt, response, vector=vector, **kwargs)
+
+    await store("old", metadata={"source": "old.pdf"}, ttl=60)
+    key = await store("new")
+
+    (hit,) = cache.check(vector=vector)
+    assert hit["response"] == "new"
+    assert "metadata" not in hit
+    assert client.ttl(key) == -1
+
+
 def test_store_with_empty_metadata(cache, vectorizer):
     prompt = "This is another test prompt."
     response = "This is another test response."

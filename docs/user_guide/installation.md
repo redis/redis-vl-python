@@ -244,6 +244,8 @@ Granting the command is only half of it, because the key patterns must permit wr
 
 So `%R~llmcache:*` — the read-only shape the [Key permissions](#key-permissions) table below presents as sufficient for querying — is denied on the key, not the command. `+@read +@write` is unaffected, as is a cache with no TTL. A `SemanticCache` constructed with `refresh_ttl_on_hit=False`, or a single `check(..., refresh_ttl=False)` call, sends no `EXPIRE` for the matched entries, so the read-only shape works for those lookups; `EmbeddingsCache` getters, including the reads a vectorizer makes with `cache=`, still refresh. See [Cache LLM Responses](03_llmcache.ipynb) for the refresh behaviour itself, including that `set_ttl()` starts adding TTLs to entries stored without one.
 
+Storing an entry in either cache needs more than `HSET` too. An entry stored without metadata also issues `HDEL`, and one stored without a TTL also issues `PERSIST`, so that nothing is left over from an earlier entry under the same key. Both commands are in `@write`, so `+@read +@write` covers them. A role built command by command needs `+hdel +persist` as well; without them the call raises an error after the entry has been written.
+
 ### "no permissions to run the 'FT.INFO' command"
 
 RedisVL does not guess its way around this. A credential that cannot ask whether the index exists also cannot create one, so there is nothing useful to infer — instead, tell RedisVL that the index is already there:
