@@ -32,6 +32,10 @@ def _build_redis_url(args: Namespace) -> str:
     host = getattr(args, "host", None)
     if host is None:
         host = DEFAULT_REDIS_HOST
+    elif ":" in host and not host.startswith("["):
+        # An IPv6 literal must be bracketed in a URL (RFC 3986, section 3.2.2),
+        # otherwise its colons are read as the port separator.
+        host = f"[{host}]"
 
     port = getattr(args, "port", None)
     if port is None:
