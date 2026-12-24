@@ -85,6 +85,36 @@ def test_parser_leaves_connection_options_unset_by_default(parse_args):
             id="explicit-default-host",
         ),
         pytest.param(
+            ["--host=::1"],
+            None,
+            "redis://[::1]:6379",
+            id="brackets-ipv6-host",
+        ),
+        pytest.param(
+            ["--host=[2001:db8::5]", "--port=6380"],
+            None,
+            "redis://[2001:db8::5]:6380",
+            id="keeps-bracketed-ipv6-host",
+        ),
+        pytest.param(
+            [
+                "--host=2001:db8::5",
+                "--port=6380",
+                "--user=alice",
+                "--password=secret",
+                "--ssl",
+            ],
+            None,
+            "rediss://alice:secret@[2001:db8::5]:6380",
+            id="ipv6-host-with-auth-and-ssl",
+        ),
+        pytest.param(
+            ["--host=fe80::1%eth0"],
+            None,
+            "redis://[fe80::1%eth0]:6379",
+            id="brackets-ipv6-zone-id-host",
+        ),
+        pytest.param(
             [],
             "redis://env:6379",
             "redis://env:6379",
