@@ -479,6 +479,7 @@ def test_search_index_drop_documents_cross_slot(redis_cluster_url, redis_test_na
         assert index.fetch("{slot_b}:2") is None
     finally:
         index.delete(drop=True)
+        cluster_client.close()
 
 
 @pytest.mark.requires_cluster
