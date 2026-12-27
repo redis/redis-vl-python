@@ -336,6 +336,8 @@ rvl migrate plan \
   --plan-out migration_plan.yaml
 ```
 
+An option that the live index has and the target schema leaves out, such as `compression` or `stopwords`, is removed. The exception is `rerank`, which Flex databases require: it keeps its value unless the target schema sets it.
+
 ## Step 3: Review the Migration Plan
 
 Before applying, review `migration_plan.yaml`:

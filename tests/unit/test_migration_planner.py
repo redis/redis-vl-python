@@ -1319,6 +1319,49 @@ class TestValidatorExactSourceCounts:
         assert validation.errors == []
 
 
+@pytest.mark.parametrize(
+    "source_index, source_attrs, target_attrs, kept_attrs",
+    [
+        ({}, {"compression": "LVQ8", "training_threshold": 20480}, {}, {}),
+        ({"stopwords": []}, {}, {}, {}),
+        # Flex rejects a disk HNSW field without RERANK, so it must survive.
+        (
+            {},
+            {"algorithm": "hnsw", "rerank": True},
+            {"algorithm": "hnsw", "m": 32},
+            {"rerank": True},
+        ),
+    ],
+    ids=["compression", "stopwords", "rerank"],
+)
+def test_target_schema_unsets_options_it_leaves_out(
+    source_index, source_attrs, target_attrs, kept_attrs, tmp_path
+):
+    """The merged schema has no leftovers of the source, except for rerank."""
+
+    def make_schema(index, attrs):
+        attrs = {"algorithm": "svs-vamana", "dims": 8, **attrs}
+        return IndexSchema.from_dict(
+            {
+                "index": {"name": "test_idx", "prefix": "test", **index},
+                "fields": [{"name": "v", "type": "vector", "attrs": attrs}],
+            }
+        )
+
+    source_schema = make_schema(source_index, source_attrs)
+    target_schema = make_schema({}, target_attrs)
+    target_schema_path = tmp_path / "target_schema.yaml"
+    target_schema.to_yaml(str(target_schema_path))
+
+    planner = MigrationPlanner()
+    patch = planner.normalize_target_schema_to_patch(
+        source_schema, str(target_schema_path)
+    )
+
+    expected_schema = make_schema({}, {**target_attrs, **kept_attrs})
+    assert planner.merge_patch(source_schema, patch) == expected_schema
+
+
 def test_merge_patch_rejects_training_threshold_without_compression():
     """Dropping compression while the source keeps training_threshold is invalid."""
     source_schema = IndexSchema.from_dict(

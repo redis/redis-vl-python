@@ -266,13 +266,21 @@ class MigrationPlanner:
             if field_name not in source_fields:
                 changes["add_fields"].append(target_field)
             elif source_fields[field_name] != target_field:
-                changes["update_fields"].append(target_field)
+                # merge_patch keeps the source attrs a patch doesn't name, so an
+                # attr the full target schema leaves out has to be unset by name.
+                # Flex can't create a disk HNSW field without rerank, so keep it.
+                unset = dict.fromkeys(source_fields[field_name]["attrs"])
+                unset.pop("rerank", None)
+                attrs = {**unset, **target_field["attrs"]}
+                changes["update_fields"].append({**target_field, "attrs": attrs})
 
         for field_name in source_fields:
             if field_name not in target_fields:
                 changes["remove_fields"].append(field_name)
 
-        for index_key, target_value in target_dict["index"].items():
+        # Likewise, an index option the target leaves out is unset with None.
+        target_index = {**dict.fromkeys(source_dict["index"]), **target_dict["index"]}
+        for index_key, target_value in target_index.items():
             source_value = source_dict["index"].get(index_key)
             # Normalize single-element list prefixes for comparison so that
             # e.g. source ["docs"] and target "docs" are treated as equal.
