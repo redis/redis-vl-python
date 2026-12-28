@@ -9,7 +9,11 @@ Tests the new quantize flow:
 """
 
 import struct
+import subprocess
+import sys
 from unittest.mock import MagicMock
+
+import pytest
 
 
 def _make_float32_vector(dims: int = 4, seed: float = 0.0) -> bytes:
@@ -227,6 +231,46 @@ class TestConvertVectors:
         assert result[3] == 255  # max maps to 255
         assert result.min() == 0
         assert result.max() == 255
+
+    @pytest.mark.parametrize(
+        ("source", "target", "vector", "expected"),
+        [
+            (
+                "float32",
+                "bfloat16",
+                struct.pack("<4f", 1.0, -0.5, 0.1, 3.0),
+                struct.pack("<4H", 0x3F80, 0xBF00, 0x3DCD, 0x4040),
+            ),
+            # -1.0, 0.1, 0.3 and 1.0. Scaling in bfloat16 would give 37, not 38.
+            (
+                "bfloat16",
+                "int8",
+                struct.pack("<4H", 0xBF80, 0x3DCD, 0x3E9A, 0x3F80),
+                struct.pack("<4b", -128, 12, 38, 127),
+            ),
+        ],
+        ids=["to-bfloat16", "from-bfloat16"],
+    )
+    def test_convert_bfloat16(self, source, target, vector, expected):
+        """Runs in a new interpreter: importing ml_dtypes, as other tests do, makes
+        numpy accept the name "bfloat16" for the rest of the process."""
+        script = (
+            "import sys\n"
+            "from redisvl.migration.quantize import convert_vectors\n"
+            "source, target, vector = sys.argv[1:]\n"
+            "converted = convert_vectors(\n"
+            "    {'doc:0': {'embedding': bytes.fromhex(vector)}},\n"
+            "    {'embedding': {'source': source, 'target': target, 'dims': 4}},\n"
+            ")\n"
+            "print(converted['doc:0']['embedding'].hex())\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, source, target, vector.hex()],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected.hex()
 
     def test_convert_constant_vector_to_int8(self):
         """A constant vector (all same value) should not divide by zero."""

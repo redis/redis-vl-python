@@ -93,6 +93,18 @@ def pipeline_write_vectors(
     pipe.execute()
 
 
+def _numpy_dtype(datatype: str) -> "np.dtype":
+    """Return the numpy dtype for a vector datatype name.
+
+    numpy only knows the name "bfloat16" once ml_dtypes has been imported.
+    """
+    if datatype.lower() == "bfloat16":
+        from ml_dtypes import bfloat16
+
+        return np.dtype(bfloat16)
+    return np.dtype(datatype.lower())
+
+
 def _quantize_array(arr: "np.ndarray", target_dtype: str) -> "np.ndarray":
     """Convert a numpy array to a target dtype, applying min-max scaling
     when converting from float to integer types.
@@ -121,7 +133,7 @@ def _quantize_array(arr: "np.ndarray", target_dtype: str) -> "np.ndarray":
 
     if int_range is None:
         # Float-to-float: simple precision cast (e.g. float32 → float16).
-        return arr.astype(target_lower)
+        return arr.astype(_numpy_dtype(target_dtype))
 
     # Float-to-integer: per-vector min-max scaling.
     lo, hi = int_range
@@ -168,7 +180,11 @@ def convert_vectors(
             target_dtype = change["target"]
 
             # Deserialize directly into numpy (avoids Python list round-trip).
-            arr = np.frombuffer(data, dtype=source_dtype).copy()
+            arr = np.frombuffer(data, dtype=_numpy_dtype(source_dtype)).copy()
+            if source_dtype == "bfloat16":
+                # float32 holds every bfloat16 value exactly. Scaling to integers
+                # in bfloat16 would round to 8 significant bits at each step.
+                arr = arr.astype("float32")
             quantized = _quantize_array(arr, target_dtype)
             converted[key][field_name] = quantized.tobytes()
     return converted
