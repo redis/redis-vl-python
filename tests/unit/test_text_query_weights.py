@@ -129,3 +129,15 @@ def test_set_text_weights_resets_cached_query_string():
     assert r"@body:(hello=>{$weight:2.0} | redis\-vl)" in str(query)
     query.set_text_weights({"hello": 3.0})
     assert r"@body:(hello=>{$weight:3.0} | redis\-vl)" in str(query)
+
+
+def test_text_query_does_not_share_callers_weights():
+    """Changing the caller's dictionary later must not change the query."""
+    weights = {"title": 2.0}
+    text_query = TextQuery(text="coffee", text_field_name=weights)
+
+    weights["title"] = 7.0
+    text_query.set_filter(None)  # rebuilds the query string
+
+    assert text_query.field_weights == {"title": 2.0}
+    assert "$weight: 2.0" in str(text_query)
