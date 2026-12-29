@@ -1445,7 +1445,7 @@ class TextQuery(BaseQuery):
                     raise ValueError(
                         f"Weight for field '{field}' must be positive, got {weight}"
                     )
-            return field_spec
+            return field_spec.copy()
         else:
             raise TypeError(
                 "text_field_name must be a string or dictionary of field:weight mappings"
