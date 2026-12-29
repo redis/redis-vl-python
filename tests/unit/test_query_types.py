@@ -433,7 +433,6 @@ def test_vector_range_query_filter_is_parenthesised():
     assert query_string_for("*") == base
 
 
-@pytest.mark.skip("Test is flaking")
 def test_text_query_word_weights():
     # verify word weights get added into the raw Redis query syntax
     query = TextQuery(
