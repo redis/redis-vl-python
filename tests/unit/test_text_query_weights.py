@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from redisvl.query import TextQuery
@@ -129,3 +131,25 @@ def test_set_text_weights_resets_cached_query_string():
     assert r"@body:(hello=>{$weight:2.0} | redis\-vl)" in str(query)
     query.set_text_weights({"hello": 3.0})
     assert r"@body:(hello=>{$weight:3.0} | redis\-vl)" in str(query)
+
+
+@pytest.mark.parametrize("weight", [True, math.nan, math.inf])
+def test_text_query_rejects_non_finite_or_bool_weights(weight):
+    """Bool, NaN and inf weights are rejected instead of rendering into the
+    query as ``$weight:True`` / ``$weight:nan`` / ``$weight:inf``."""
+    with pytest.raises((TypeError, ValueError)):
+        TextQuery(text="test query", text_field_name={"title": weight})
+
+    with pytest.raises(ValueError, match="finite, non-negative"):
+        TextQuery(
+            text="test query",
+            text_field_name="title",
+            text_weights={"test": weight},
+        )
+
+
+def test_text_query_zero_word_weight_is_still_allowed():
+    query = TextQuery(
+        text="test query", text_field_name="title", text_weights={"test": 0}
+    )
+    assert query.text_weights == {"test": 0}

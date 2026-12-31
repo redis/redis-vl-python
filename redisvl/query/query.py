@@ -1,3 +1,4 @@
+import math
 from enum import StrEnum
 from typing import Any, Self
 
@@ -1437,13 +1438,19 @@ class TextQuery(BaseQuery):
             for field, weight in field_spec.items():
                 if not isinstance(field, str):
                     raise TypeError(f"Field name must be a string, got {type(field)}")
-                if not isinstance(weight, (int, float)):
+                # A bool is an int, so it needs refusing by name: True would
+                # otherwise pass as a weight of 1.0.
+                if isinstance(weight, bool) or not isinstance(weight, (int, float)):
                     raise TypeError(
                         f"Weight for field '{field}' must be numeric, got {type(weight)}"
                     )
-                if weight <= 0:
+                # NaN fails every comparison and inf is not <= 0, so a plain
+                # positivity check admits both; they would render into the
+                # query as ``$weight: nan`` / ``$weight: inf``.
+                if not 0 < weight < math.inf:
                     raise ValueError(
-                        f"Weight for field '{field}' must be positive, got {weight}"
+                        f"Weight for field '{field}' must be positive and finite, "
+                        f"got {weight}"
                     )
             return field_spec
         else:

@@ -1,3 +1,5 @@
+import math
+
 from redisvl.query.filter import FilterExpression, intersect_with_filter
 from redisvl.utils.stopwords import get_stopwords
 from redisvl.utils.token_escaper import TokenEscaper
@@ -13,9 +15,19 @@ def _parse_text_weights(weights: dict[str, float] | None) -> dict[str, float]:
             raise ValueError(
                 f"Only individual words may be weighted. Got {{ {word}:{weight} }}"
             )
-        if not (isinstance(weight, float) or isinstance(weight, int)) or weight < 0.0:
+        # A bool is an int, and NaN fails every comparison, so neither is
+        # caught by a plain ``weight < 0`` check: both would render into the
+        # query as ``$weight:True`` / ``$weight:nan``, as would ``inf``.
+        # The chained comparison rejects NaN and both infinities while still
+        # admitting a huge int, which a comparison handles without overflow.
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not 0 <= weight < math.inf
+        ):
             raise ValueError(
-                f"Weights must be positive number. Got {{ {word}:{weight} }}"
+                "Weights must be a finite, non-negative number. "
+                f"Got {{ {word}:{weight} }}"
             )
         parsed_weights[word] = weight
     return parsed_weights
