@@ -1,5 +1,6 @@
 import hashlib
 import itertools
+import json
 import time
 from typing import Any, cast
 
@@ -233,7 +234,7 @@ def buffer_to_array(buffer: bytes, dtype: str) -> list[Any]:
 def hashify(content: str, extras: dict[str, Any] | None = None) -> str:
     """Create a secure hash of some arbitrary input text and optional dictionary."""
     if extras:
-        extra_string = " ".join([str(k) + str(v) for k, v in sorted(extras.items())])
+        extra_string = json.dumps(extras, sort_keys=True, default=str)
         content = content + extra_string
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
