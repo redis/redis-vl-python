@@ -96,6 +96,18 @@ def test_parser_leaves_connection_options_unset_by_default(parse_args):
             "redis://localhost:6379",
             id="local-default",
         ),
+        pytest.param(
+            ["--host=::1"],
+            None,
+            "redis://[::1]:6379",
+            id="brackets-ipv6-host",
+        ),
+        pytest.param(
+            ["--host=[2001:db8::5]", "--port=6380"],
+            None,
+            "redis://[2001:db8::5]:6380",
+            id="preserves-already-bracketed-ipv6-host",
+        ),
     ],
 )
 def test_create_redis_url_resolves_connection_sources(
