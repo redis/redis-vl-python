@@ -1,12 +1,17 @@
 import warnings
 from contextlib import contextmanager
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from redis import Redis
+from redis.asyncio import Redis as AsyncRedis
 from redis.commands.search.aggregation import AggregateRequest
 
+from redisvl.index import AsyncSearchIndex, SearchIndex
 from redisvl.query.aggregate import AggregateHybridQuery, MultiVectorQuery, Vector
 from redisvl.query.filter import Tag
 from redisvl.redis.utils import array_to_buffer
+from redisvl.schema import IndexSchema
 
 
 @contextmanager
@@ -428,6 +433,67 @@ def test_multi_vector_query_string():
     # is valid as a KNN pre-filter but never as an intersection operand.
     assert query_string_for("*") == range_clauses
     assert query_string_for(None) == range_clauses
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_client", [False, True])
+@pytest.mark.parametrize("mutation", ["reverse", "replace", "single_vector"])
+async def test_multivector_query_keeps_compiled_fields_and_vector_params_aligned(
+    async_client, mutation
+):
+    schema = IndexSchema.from_dict(
+        {
+            "index": {"name": "test_idx", "prefix": "test"},
+            "fields": [
+                {
+                    "name": name,
+                    "type": "vector",
+                    "attrs": {
+                        "dims": 2,
+                        "distance_metric": "cosine",
+                        "algorithm": "flat",
+                        "datatype": "float32",
+                    },
+                }
+                for name in ("text_embedding", "image_embedding")
+            ],
+        }
+    )
+    text = Vector(vector=[1.0, 0.0], field_name="text_embedding", weight=0.2)
+    image = Vector(vector=[0.0, 1.0], field_name="image_embedding", weight=0.8)
+    vectors = [text, image]
+    query = MultiVectorQuery(vectors=text if mutation == "single_vector" else vectors)
+
+    # Like a real multi-query workload, reuse the original list or Vector to
+    # prepare a subsequent query after the first has already been compiled.
+    if mutation == "reverse":
+        vectors.reverse()
+    elif mutation == "replace":
+        vectors[0] = Vector(vector=[0.5, 0.5], field_name="text_embedding")
+    else:
+        text.vector = [0.5, 0.5]
+
+    # Exercise the public index and redis-py's command serialization; fake
+    # only the network boundary so we can inspect FT.AGGREGATE and PARAMS.
+    if async_client:
+        client = AsyncRedis(protocol=2)
+        client.execute_command = AsyncMock(return_value=[0])
+        index = AsyncSearchIndex(schema=schema, redis_client=client)
+        assert await index.query(query) == []
+    else:
+        client = Redis(protocol=2)
+        client.execute_command = Mock(return_value=[0])
+        index = SearchIndex(schema=schema, redis_client=client)
+        assert index.query(query) == []
+
+    args = client.execute_command.call_args.args
+    assert args[:2] == ("FT.AGGREGATE", "test_idx")
+    assert "@text_embedding:[VECTOR_RANGE 2.0 $vector_0]" in args[2]
+    expected_params = ("vector_0", array_to_buffer([1.0, 0.0], "float32"))
+    if mutation != "single_vector":
+        assert "@image_embedding:[VECTOR_RANGE 2.0 $vector_1]" in args[2]
+        expected_params += ("vector_1", array_to_buffer([0.0, 1.0], "float32"))
+    assert args[args.index("PARAMS") + 2 :] == expected_params
 
 
 def test_vector_object_validation():
