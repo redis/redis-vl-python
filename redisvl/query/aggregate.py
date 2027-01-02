@@ -333,6 +333,7 @@ class MultiVectorQuery(AggregationQuery):
 
         Args:
             vectors (Union[Vector, List[Vector]]): The Vectors to perform vector similarity search.
+                The query snapshots these inputs at construction time.
             return_fields (Optional[List[str]], optional): The fields to return. Defaults to None.
             filter_expression (Optional[Union[str, FilterExpression]]): The filter expression to use.
                 Defaults to None.
@@ -343,15 +344,16 @@ class MultiVectorQuery(AggregationQuery):
         self._filter_expression = filter_expression
         self._num_results = num_results
 
-        if isinstance(vectors, Vector):
-            self._vectors = [vectors]
-        else:
-            self._vectors = vectors  # type: ignore
-
-        if not all([isinstance(v, Vector) for v in self._vectors]):
+        vector_list = [vectors] if isinstance(vectors, Vector) else vectors
+        if not all(isinstance(v, Vector) for v in vector_list):
             raise TypeError(
                 "vector argument must be a Vector object or list of Vector objects."
             )
+
+        # The field clauses and weights are compiled once, but params are read
+        # later during execution. Snapshot the input so callers can reuse or
+        # update their own list and Vector objects without misaligning them.
+        self._vectors = [vector.model_copy(deep=True) for vector in vector_list]
 
         query_string = self._build_query_string()
         super().__init__(query_string)
